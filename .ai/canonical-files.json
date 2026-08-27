@@ -21,7 +21,8 @@
     "cursor": [
       ".cursor/rules/harness-bootstrap.mdc",
       ".cursor/rules/handoff-protocol.mdc"
-    ]
+    ],
+    "antigravity": "AGENTS.md"
   },
   "claude_artifacts": {
     "settings": ".claude/settings.json",
@@ -39,7 +40,34 @@
       ".claude/commands/handoff-complete.md",
       ".claude/commands/harness-plan-create.md",
       ".claude/commands/harness-plan-archive.md",
-      ".claude/commands/harness-security-scan.md"
+      ".claude/commands/harness-security-scan.md",
+      ".claude/commands/harness-evolve.md"
+    ]
+  },
+  "antigravity_artifacts": {
+    "hooks_config": ".agents/hooks.json",
+    "hooks": [
+      ".agents/hooks/pre-tool-safety.mjs",
+      ".agents/hooks/pre-tool-safety.test.mjs",
+      ".agents/hooks/agy-stop-gate.mjs",
+      ".agents/hooks/agy-stop-gate.test.mjs"
+    ],
+    "skills": [
+      ".agents/skills/handoff-complete/SKILL.md",
+      ".agents/skills/harness-check/SKILL.md",
+      ".agents/skills/harness-onboard/SKILL.md",
+      ".agents/skills/harness-review/SKILL.md",
+      ".agents/skills/harness-plan-create/SKILL.md",
+      ".agents/skills/harness-plan-archive/SKILL.md",
+      ".agents/skills/harness-security-scan/SKILL.md",
+      ".agents/skills/harness-evolve/SKILL.md"
+    ],
+    "agents": [
+      ".agents/agents/security-review/agent.md",
+      ".agents/agents/architecture-review/agent.md",
+      ".agents/agents/coding-best-practices-review/agent.md",
+      ".agents/agents/owasp-top-10-review/agent.md",
+      ".agents/agents/project-conventions/agent.md"
     ]
   }
 }

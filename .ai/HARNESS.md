@@ -12,6 +12,7 @@ operational memory:
 - Claude Code → entry point `CLAUDE.md`, tool dir `.claude/`
 - OpenCode → entry point `AGENTS.md`, config `opencode.json`
 - Cursor → entry point `.cursor/rules/*.mdc`
+- Antigravity 2.0 / Antigravity CLI → entry point `AGENTS.md`, adapter dir `.agents/`
 
 All entry points are intentionally thin and refer back to `.ai/`. Tool-specific artifacts
 (`CLAUDE.md`, `AGENTS.md`, `opencode.json`, `.claude/`, `.cursor/`) are git-ignored and
@@ -353,3 +354,18 @@ not edit anything until the self-test passes and I confirm the task scope.
 
 When needed for better advice, ask one question at a time, wait for each answer, and continue
 until uncertainty is resolved. Do not ask unnecessary questions when repository evidence is sufficient.
+
+## Antigravity Adapter
+
+Antigravity 2.0 (standalone app) and Antigravity CLI operate through a thin `.agents/`
+execution adapter (Skills in `.agents/skills/<name>/SKILL.md`, read-only reviewer subagents in
+`.agents/agents/<name>/agent.md`, and deterministic safety hooks configured in `.agents/hooks.json`).
+`.ai/` remains the sole canonical, tool-neutral memory and policy layer; `.agents/` never duplicates it.
+
+- Safety hooks (`.agents/hooks/pre-tool-safety.mjs` and `.agents/hooks/agy-stop-gate.mjs`) ship
+  disabled by default (`"enabled": false` on every hook group in `.agents/hooks.json`).
+- CLI hook enforcement is documented as a limitation (CLI hooks require plugin bundles or global
+  settings, so repo-local hooks are consumed by Antigravity 2.0).
+- Governance paths (`.agents/hooks.json`, `.agents/hooks/**`, `.agents/agents/**`, `.agents/skills/**`)
+  are harness-governed paths. Until Stage S6 registers them in `HARNESS_PREFIXES`, they must remain
+  untracked in Git during adapter authoring so the review router fails closed to a blocking route.

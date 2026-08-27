@@ -1,14 +1,15 @@
 # AGENTS.md
 
 This repository uses `.ai/` as the canonical AI workspace shared across Claude Code,
-OpenCode, and Cursor. This file is the hub — keep it under 80 lines.
+OpenCode, Cursor, and Antigravity. This file is the hub — keep it under 80 lines.
 
 ## Always loaded
 
 Language: Spanish conversation / English on disk. Never commit.
 Security: never read secrets, `.env`, keys; ask before installs, network, destructive ops.
 Verification: After code edits run `npm run check:types` and `npm run lint:fix`; self-correct failures automatically.
-Tool entry points: `CLAUDE.md` + `.claude/`, `opencode.json`, `.cursor/rules/*.mdc`.
+Tool entry points: `CLAUDE.md` + `.claude/`, `opencode.json`, `.cursor/rules/*.mdc`, `.agents/`.
+
 
 ## Session start — read these first, always
 

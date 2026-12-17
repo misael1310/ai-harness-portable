@@ -14,9 +14,18 @@ operational memory:
 - Cursor → entry point `.cursor/rules/*.mdc`
 - Antigravity 2.0 / Antigravity CLI → entry point `AGENTS.md`, adapter dir `.agents/`
 
-All entry points are intentionally thin and refer back to `.ai/`. Tool-specific artifacts
-(`CLAUDE.md`, `AGENTS.md`, `opencode.json`, `.claude/`, `.cursor/`) are git-ignored and
-managed per developer. Durable rules belong in `.ai/`, never in tool-specific entry points.
+All entry points are intentionally thin and refer back to `.ai/`. Durable rules belong in
+`.ai/`, never in tool-specific entry points.
+
+Tracking state is a per-project choice for `CLAUDE.md`, `AGENTS.md`, `opencode.json`,
+`.claude/` and `.cursor/`: `.gitignore.harness-suggested` only *offers* a block that ignores
+them, and its header says to delete the lines you want committed. `.agents/` is the exception
+and is deliberately absent from that block — it must stay tracked, because the review router
+classifies from `git status --porcelain`, which never lists ignored paths.
+
+Never infer tracking state from prose, including this paragraph. Tracked, untracked, and
+ignored are three different routes for the same file. Measure with `git status` and
+`git check-ignore -v` before relying on it.
 
 ## Handoff Protocol (Tool-Agnostic)
 
@@ -55,7 +64,51 @@ correctly:
 
 The self-test confirms canonical files are present, summarizes active rules, reports the
 current task from `AGENT_HANDOFF.md`, lists drift, and surfaces telemetry from
-`.ai/.harness-state.json`.
+`.ai/.harness-state.json`. It also reports any
+pending upgrade reconciliation (see below); a non-zero count means a kit update is sitting
+unmerged.
+
+## Upgrade Reconciliation
+
+Reinstalling the harness never overwrites a file that holds your content. The installers
+compare each entry of `STATE_FILES` byte-for-byte against the shipped scaffold: an identical
+copy is replaced (a no-op), a diverged copy is **preserved** and the incoming scaffold is
+written beside it as `<name>.incoming-<timestamp>`. Ten paths are protected — the eight
+memory-layer files plus `.ai/CONVENTIONS.md` and `.ai/SECURITY_RULES.md`, which
+`/harness-evolve` and the rule-adding protocol both write to. The protection is **not**
+overridable by `--force` / `--yes`.
+
+The cost is that a genuine kit improvement to those files no longer applies itself. That debt
+is tracked deterministically rather than left to anyone's memory:
+
+```bash
+node .ai/scripts/reconcile-state.mjs          # human-readable
+node .ai/scripts/reconcile-state.mjs --json   # the plan, for a tool to consume
+```
+
+The script is read-only, makes no network calls, and never merges. It lists each unmerged
+allowlisted `STATE_FILES` sidecar and, per file, missing sections/keys, changed existing
+sections/keys, and any unreadable/unsafe targets in a stable path-sorted order, flagging
+incomplete scans explicitly. The same detector feeds three surfaces so they cannot disagree:
+the installer's `Action required:` block, Claude Code's `SessionStart` status line, and the
+harness self-test in every tool.
+
+**To resolve the debt**, run `/harness-reconcile` (Claude Code) or the `harness-reconcile` skill
+(Antigravity); in OpenCode and Cursor, paste `.claude/commands/harness-reconcile.md` as a plain
+prompt. The agent must walk the detector's plan in the order returned — it does not scan for
+sidecars itself, does not reorder, and does not skip items it judges unimportant — and stops if
+`status` is not `"ok"` or `liveUnreadable` is `true`. For each item it proposes missing sections
+as concrete inserts, surfaces any diffs in existing sections/keys separately, never silently
+overwrites or deletes existing content, and waits for explicit confirmation before editing and
+again before deleting a sidecar. Declining a deletion is a valid outcome: the detector keeps
+reporting the item, which is the intended behaviour.
+
+Merging is never automatic. Rewriting `.ai/SECURITY_RULES.md` from a vendor-supplied scaffold
+without human review would reintroduce exactly the unsupervised policy change that preservation
+exists to prevent (OWASP LLM Top 10:2025, LLM03 Supply Chain, Prevention #6).
+
+**Note for OpenCode and Cursor:** neither has a session-start hook, so the reminder appears only
+when the self-test runs. Run it at the start of any non-trivial session.
 
 ## Onboarding-First, Then Hybrid Maintenance
 
@@ -177,11 +230,13 @@ magnitude are computed over whatever remains after removing cheap and test paths
   still counts once for magnitude, and is skipped entirely only when every side
   is allowlisted.
 - **`isHarnessPath`** — `.ai/**`, `.claude/**`, `.opencode/**`,
-  `.cursor/rules/**`, `AGENTS.md`, `CLAUDE.md`, `opencode.json`, `install.ps1`,
-  `install.sh` — checked after the allowlist and before every other category, so
-  `.claude/hooks/*.test.mjs` and `.claude/**/*.md` are harness, never tests or
-  cheap. A harness path never separately counts as generic `isSecurityPath` risk
-  solely because the pre-taxonomy security path set once contained it.
+  `.cursor/rules/**`, `.agents/**`, `AGENTS.md`, `CLAUDE.md`, `opencode.json`,
+  `install.ps1`, `install.sh` — matched case-insensitively, like every other
+  category, so `.claude/hooks/*.test.mjs` and `.claude/**/*.md` are harness, never
+  tests or cheap. Harness does not suppress the other dimensions: a harness path
+  that also matches `isSecurityPath` (e.g. `.opencode/package-lock.json`) or
+  `isDataIntegrityPath` counts as two dimensions and selects `full_gate`.
+
 - **`isDataIntegrityPath`** — `**/migrations/**`, `**/*.sql`, `**/*schema*`,
   `**/seed*`, `**/*sync*`, `**/*import*`, `**/*export*`, `**/rls/**`,
   `**/policies/**`. Deliberately broad; narrow only after 3+ documented false
@@ -204,8 +259,10 @@ magnitude are computed over whatever remains after removing cheap and test paths
   If every remaining path is cheap-eligible but file/line counts exceed the cheap
   thresholds, the route is `standard_review`, not `cheap_review`.
 - **Architecture eligibility and magnitude** — any changed path not classified
-  cheap or test is architecture-eligible; docs and test paths never contribute to
-  architecture magnitude. Architecture triggers on `ARCH_MIN_FILES=11` eligible
+  cheap or test is architecture-eligible, and any harness, data-integrity or
+  security path is architecture-eligible even when it is also a docs or test path;
+  only a purely cheap or test path is excluded from architecture magnitude.
+  Architecture triggers on `ARCH_MIN_FILES=11` eligible
   files, `ARCH_MIN_LINES=501` net tracked lines (`added + deleted` from
   `git diff --numstat -z HEAD --`, summed only across eligible records), or a new
   top-level directory absent from the `HEAD` tree (staged or untracked) found
@@ -297,9 +354,11 @@ Their entry points must run the same nine-route taxonomy as prose and keep
   `webfetch: deny` for review agents.
 - Cursor: referenced by path from `.cursor/rules/code-edit-review-gate.mdc`
   (`.ai/extras/agents/<name>-agent.md`), same as every other persona — Cursor
-  has no per-persona agent files of its own. `data-integrity-review` ships an
-  executable Claude Code and OpenCode mirror; Claude Code and OpenCode are also
-  the only tools with an automatic reviewer-invocation mechanism at all.
+  has no per-persona agent files of its own.
+- Antigravity 2.0 / CLI: `.agents/agents/<name>/agent.md` with `tools: [view_file, grep_search, list_dir, find_by_name]`,
+  `commandExecutionPolicy: off`, `mainAgent: false`, `subagent: true`, and no `mcpServers`, `hooks`,
+  `skills`, or `plugins` frontmatter entries.
+
 
 **Rules.**
 
@@ -362,10 +421,38 @@ execution adapter (Skills in `.agents/skills/<name>/SKILL.md`, read-only reviewe
 `.agents/agents/<name>/agent.md`, and deterministic safety hooks configured in `.agents/hooks.json`).
 `.ai/` remains the sole canonical, tool-neutral memory and policy layer; `.agents/` never duplicates it.
 
-- Safety hooks (`.agents/hooks/pre-tool-safety.mjs` and `.agents/hooks/agy-stop-gate.mjs`) ship
-  disabled by default (`"enabled": false` on every hook group in `.agents/hooks.json`).
-- CLI hook enforcement is documented as a limitation (CLI hooks require plugin bundles or global
-  settings, so repo-local hooks are consumed by Antigravity 2.0).
-- Governance paths (`.agents/hooks.json`, `.agents/hooks/**`, `.agents/agents/**`, `.agents/skills/**`)
-  are harness-governed paths. Until Stage S6 registers them in `HARNESS_PREFIXES`, they must remain
-  untracked in Git during adapter authoring so the review router fails closed to a blocking route.
+- Both Antigravity 2.0 (App) and Antigravity CLI natively load workspace `.agents/hooks.json`,
+  `.agents/skills/<name>/SKILL.md`, and `.agents/agents/<name>/agent.md`.
+- Hook handlers in `.agents/hooks.json` execute with their working directory set to `.agents/`
+  (using relative `./hooks/...` commands and `timeout` in seconds), and ship disabled by default
+  (`"enabled": false` on every hook group) until runtime validation passes.
+- Read-only reviewer subagents must not declare `mcpServers`, `hooks`, `skills`, or `plugins` in
+  frontmatter (OWASP LLM06:2025, Prevention #1 & #4).
+- Precedence note: workspace `.agents/` outranks `~/.gemini/config/`, except in Antigravity CLI
+  where skills in `~/.gemini/skills/` and `~/.gemini/antigravity-cli/skills/` outrank workspace
+  skills; avoid colliding skill names in those personal folders.
+- Governance paths (`.agents/hooks.json`, `.agents/hooks/**`, `.agents/agents/**`,
+  `.agents/skills/**`) are harness-governed: `.agents/` is registered in the router's
+  `HARNESS_PREFIXES`, so a change to any of them reaches a blocking review route.
+- `.agents/` must be **tracked** in Git and must never be added to a `.gitignore`. The router
+  reads `git status --porcelain`, which omits ignored paths, so an ignored `.agents/` would
+  silently remove every safety hook and reviewer-permission edit from the review gate.
+- Leaving `.agents/` untracked is not a safe middle ground. Registration and tracking are one
+  step, not two: once the prefix is registered, an untracked `.agents/` file is *accounted for*
+  by the router and no longer escalates on unknown magnitude, so it reaches the four-reviewer
+  harness route instead of the six-reviewer full gate. Register and track together.
+- Hook handlers fail closed. A PreToolUse handler answers `force_ask` on malformed or
+  unclassifiable input and `deny` on its own internal error; it never answers `allow` on an error
+  path. Reasons are fixed codes from a frozen set — a handler never echoes a path, a command, or
+  any other payload text back to the model.
+- Permission-mode caveat: `force_ask` blocks cached UI "Always Allow" grants in Antigravity App
+  `2.36.0` `Request Review` mode, whereas Antigravity CLI `1.5.19` `--mode accept-edits` still
+  executed `edit_file` despite `force_ask` while enforcing hard `deny` rules. Do not rely on
+  `force_ask` for per-edit human approval in auto-approve / `--mode accept-edits` CLI modes.
+- Stop reminder caveat: `review_gate` (`.agents/hooks/agy-stop-gate.mjs`) is an optional,
+  disabled-by-default stateless bounded continuation reminder (`REVIEW_GATE_PASS_REQUIRED` once on
+  `executionNum === 0`); it does not inspect `git status` or run the review router.
+- Read-search scope caveat: `pre-tool-safety.mjs` mediates explicit root paths and filter
+  arguments only. Antigravity `PostToolUse` does not receive or redact tool outputs, so
+  `list_dir`, `find_by_name`, and `grep_search` over non-secret roots remain `allow` (matching
+  Claude Code and OpenCode baselines) and do not filter returned descendant matches.

@@ -13,6 +13,11 @@
 #   and wants the config committed, remove the matching lines.
 # - `.opencode/` and `.codegraph/` directories are usually generated and should
 #   stay ignored.
+# - `.agents/` is DELIBERATELY ABSENT from the block below and must stay tracked.
+#   It holds the Antigravity safety hooks and the read-only reviewer permissions.
+#   The post-edit review router classifies from `git status --porcelain`, which
+#   never lists ignored paths, so an ignored `.agents/` would make every edit to a
+#   safety hook or a reviewer's tool list invisible to the gate. Do not add it here.
 
 # >>> ai-harness >>>
 .ai

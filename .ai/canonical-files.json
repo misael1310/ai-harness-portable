@@ -13,7 +13,8 @@
     "TOOLS_AUDIT.md",
     "TASK_LOG.md",
     "scripts/rotate-handoff.mjs",
-    "scripts/archive-plan.mjs"
+    "scripts/archive-plan.mjs",
+    "scripts/reconcile-state.mjs"
   ],
   "tool_entry_points": {
     "claude_code": "CLAUDE.md",
@@ -41,7 +42,8 @@
       ".claude/commands/harness-plan-create.md",
       ".claude/commands/harness-plan-archive.md",
       ".claude/commands/harness-security-scan.md",
-      ".claude/commands/harness-evolve.md"
+      ".claude/commands/harness-evolve.md",
+      ".claude/commands/harness-reconcile.md"
     ]
   },
   "antigravity_artifacts": {
@@ -60,14 +62,16 @@
       ".agents/skills/harness-plan-create/SKILL.md",
       ".agents/skills/harness-plan-archive/SKILL.md",
       ".agents/skills/harness-security-scan/SKILL.md",
-      ".agents/skills/harness-evolve/SKILL.md"
+      ".agents/skills/harness-evolve/SKILL.md",
+      ".agents/skills/harness-reconcile/SKILL.md"
     ],
     "agents": [
       ".agents/agents/security-review/agent.md",
       ".agents/agents/architecture-review/agent.md",
       ".agents/agents/coding-best-practices-review/agent.md",
       ".agents/agents/owasp-top-10-review/agent.md",
-      ".agents/agents/project-conventions/agent.md"
+      ".agents/agents/project-conventions/agent.md",
+      ".agents/agents/data-integrity-review/agent.md"
     ]
   }
 }

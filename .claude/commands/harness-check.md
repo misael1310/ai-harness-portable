@@ -23,6 +23,7 @@ Steps:
    - `.ai/TASK_LOG.md`
    - `.ai/scripts/rotate-handoff.mjs`
    - `.ai/scripts/archive-plan.mjs`
+   - `.ai/scripts/reconcile-state.mjs`
 
 2. Confirm tool entry points:
    - `CLAUDE.md` (this tool's entry point)
@@ -44,6 +45,8 @@ Steps:
    - `.claude/commands/harness-plan-create.md`
    - `.claude/commands/harness-plan-archive.md`
    - `.claude/commands/harness-security-scan.md`
+   - `.claude/commands/harness-evolve.md`
+   - `.claude/commands/harness-reconcile.md`
    - `.claude/agents/` and `.claude/rules/` may be empty in the default scaffold;
      populated when adopting `.ai/extras/agents/` or authoring path-scoped rules
      (`.ai/extras/conventions/path-scoped-rules-pattern.md`).
@@ -60,6 +63,10 @@ Steps:
      `.ai/HARNESS.md`, `.claude/hooks/stop-review-gate.mjs`, and `opencode.json`).
    - **Hook self-test**: if Node.js is available, run
      `node .claude/hooks/stop-review-gate.test.mjs`; otherwise report it as skipped.
+   - **Pending reconciliation**: if Node.js is available, run
+     `node .ai/scripts/reconcile-state.mjs` and report the pending count. Any pending item means
+     a harness upgrade preserved local content and its incoming scaffold has not been merged —
+     name the files and point at `/harness-reconcile`. Otherwise report it as skipped.
    - **Pending review reminder**: read `.ai/.harness-state.json` if present and report rotation
      count vs review-due threshold (default 10 rotations).
 

@@ -12,12 +12,13 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import url, { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const AI_DIR = path.join(REPO_ROOT, ".ai");
 const CANONICAL_MANIFEST = path.join(AI_DIR, "canonical-files.json");
+const RECONCILE_SCRIPT = path.join(AI_DIR, "scripts", "reconcile-state.mjs");
 
 // If `.ai/extras/multi-repo/` is adopted, add "RETRIEVAL_INDEX.md" to the manifest.
 let CANONICAL_FILES = null;
@@ -42,6 +43,26 @@ async function _loadCanonicalFiles() {
       "scripts/rotate-handoff.mjs",
       "scripts/archive-plan.mjs",
     ];
+  }
+}
+
+/**
+ * Pending upgrade reconciliations, from the same detector /harness-reconcile uses, so the two
+ * surfaces can never disagree about how much is outstanding. Returns null when the script is
+ * absent (older installs) or unreadable — the status report degrades, it never fails.
+ */
+async function _pendingReconciliations() {
+  try {
+    const { buildPlan, STATE_FILES } = await import(url.pathToFileURL(RECONCILE_SCRIPT).href);
+    const plan = await buildPlan();
+    const allowlist = Array.isArray(STATE_FILES) ? new Set(STATE_FILES) : null;
+    if (allowlist && Array.isArray(plan?.items)) {
+      plan.items = plan.items.filter((i) => allowlist.has(i.file));
+      plan.pending = plan.items.length;
+    }
+    return plan;
+  } catch {
+    return null;
   }
 }
 
@@ -115,6 +136,24 @@ async function main() {
     }
     if (reasons.length) {
       lines.push(`  Reminder: harness review due (${reasons.join(", ")}). Run /harness-review.`);
+    }
+  }
+
+  const reconcile = await _pendingReconciliations();
+  if (reconcile === null) {
+    lines.push("  Pending reconciliation: status unavailable. Run node .ai/scripts/reconcile-state.mjs.");
+  } else {
+    if (reconcile.pending > 0) {
+      const names = reconcile.items.map((i) => i.file).join(", ");
+      lines.push(
+        `  Pending reconciliation: ${reconcile.pending} file(s) kept your content during an upgrade ` +
+          `(${names}). Run /harness-reconcile.`
+      );
+    }
+    if (reconcile.status !== "ok" || (reconcile.errors && reconcile.errors.length > 0)) {
+      lines.push(
+        `  Pending reconciliation warning: scan incomplete (${reconcile.errors?.length ?? 1} error(s)). Run node .ai/scripts/reconcile-state.mjs.`
+      );
     }
   }
 

@@ -95,10 +95,17 @@ export const SECURITY_GLOBS = Object.freeze([
   "**/*-lock.yaml",
 ]);
 
-// Harness-owned surfaces. Checked ahead of every other category (after the skip
-// allowlist) so a harness file never separately double-counts as generic
-// security risk just because a pre-taxonomy security path set once listed it.
-const HARNESS_PREFIXES = Object.freeze([".ai/", ".claude/", ".opencode/", ".cursor/rules/"]);
+// Harness-owned surfaces. Harness is one of the four high-risk dimensions, not a
+// category that suppresses the others: `classifyRoute` evaluates harness, data,
+// security and architecture independently, so a path that is both harness and
+// security (`.opencode/package-lock.json`) counts twice and reaches `full_gate`.
+const HARNESS_PREFIXES = Object.freeze([
+  ".ai/",
+  ".claude/",
+  ".opencode/",
+  ".cursor/rules/",
+  ".agents/",
+]);
 const HARNESS_EXACT = Object.freeze([
   "AGENTS.md",
   "CLAUDE.md",
@@ -383,8 +390,15 @@ export function isSkipAllowlisted(filePath) {
 }
 
 export function isHarnessPath(filePath) {
-  const p = normalizePath(filePath);
-  return HARNESS_PREFIXES.some((prefix) => p.startsWith(prefix)) || HARNESS_EXACT.includes(p);
+  // Compared case-insensitively, like every glob category (`_globToRegExp` compiles with `/i`).
+  // With a case-sensitive `startsWith` here, the two halves of the taxonomy disagreed on
+  // Windows and macOS: `.Agents/custom.md` answered false to harness and true to cheap, so a
+  // reviewer-permission edit routed `cheap_review` instead of a blocking harness route.
+  const p = normalizePath(filePath).toLowerCase();
+  return (
+    HARNESS_PREFIXES.some((prefix) => p.startsWith(prefix)) ||
+    HARNESS_EXACT.some((exact) => exact.toLowerCase() === p)
+  );
 }
 
 export function isDataIntegrityPath(filePath) {

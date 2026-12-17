@@ -1,0 +1,27 @@
+{
+  "safety": {
+    "enabled": false,
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-tool-safety.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "review_gate": {
+    "enabled": false,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/agy-stop-gate.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}

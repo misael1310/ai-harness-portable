@@ -176,6 +176,13 @@ for (const p of [
   ".claude/commands/harness-check.md",
   ".opencode/agents/security-review.md",
   ".cursor/rules/code-edit-review-gate.mdc",
+  ".agents/hooks.json",
+  ".agents/hooks/pre-tool-safety.mjs",
+  ".agents/hooks/pre-tool-safety.test.mjs",
+  ".agents/hooks/agy-stop-gate.mjs",
+  ".agents/skills/harness-check/SKILL.md",
+  ".agents/agents/security-review/agent.md",
+  ".agents/agents/data-integrity-review/agent.md",
   "AGENTS.md",
   "CLAUDE.md",
   "opencode.json",
@@ -234,6 +241,65 @@ for (const p of ["src/foo.test.ts", "src/foo.spec.ts", "__tests__/foo.ts", "test
 }
 assert.equal(isTestPath(".claude/hooks/stop-review-gate.test.mjs"), true);
 assert.equal(isHarnessPath(".claude/hooks/stop-review-gate.test.mjs"), true);
+
+// Case parity with the glob categories. `_globToRegExp` compiles with `/i`, so a
+// case-sensitive harness check let `.Agents/custom.md` answer false to harness and
+// true to cheap — a reviewer-permission edit routing `cheap_review` on Windows and
+// macOS, where that path names the very same file.
+for (const p of [
+  ".Agents/hooks/pre-tool-safety.mjs",
+  ".AI/HARNESS.md",
+  ".Claude/hooks/stop-review-gate.mjs",
+  ".Cursor/rules/gate.mdc",
+  ".OpenCode/agents/security-review.md",
+  "Agents.md",
+  "Install.ps1",
+]) {
+  assert.equal(isHarnessPath(p), true, `expected harness regardless of case: ${p}`);
+}
+assert.equal(
+  classifyRoute([_rec(".Agents/custom.md", { added: 10 })]).route,
+  ROUTES.AGENT_HARNESS,
+  "a differently-cased harness path must not fall through to cheap_review",
+);
+assert.equal(
+  classifyRoute([_rec(".AI/HARNESS.md", { added: 10 })]).route,
+  ROUTES.AGENT_HARNESS,
+);
+// The skip allowlist stays case-sensitive on purpose: it is the only predicate that
+// LOWERS a route, so an unexpected casing must miss it and escalate, never skip.
+assert.equal(isSkipAllowlisted(".AI/AGENT_HANDOFF.md"), false);
+
+// Case parity must hold for UNKNOWN magnitude too, not just known sizes. A harness path's
+// unknown magnitude is deliberately "accounted for" by hasUnaccountedUnknownMagnitude (see
+// .ai/HARNESS.md, "Register and track together"), so an untracked harness file routes to the
+// four-reviewer harness route, not full_gate. Before case-folding, a case variant missed the
+// harness check and fell into the unaccounted branch, reaching full_gate by accident. These
+// assertions pin the two casings to the SAME route in both magnitude states, so neither the
+// accident nor a future divergence can come back unnoticed.
+for (const [canonical, variant] of [
+  [".agents/custom.md", ".Agents/custom.md"],
+  [".ai/HARNESS.md", ".AI/HARNESS.md"],
+  [".claude/hooks/gate.mjs", ".Claude/hooks/gate.mjs"],
+]) {
+  const untracked = (p) => _rec(p, { untracked: true });
+  assert.equal(
+    classifyRoute([untracked(variant)]).route,
+    classifyRoute([untracked(canonical)]).route,
+    `untracked case variant must route like its canonical form: ${variant}`,
+  );
+  assert.equal(
+    classifyRoute([_rec(variant, { added: 10 })]).route,
+    classifyRoute([_rec(canonical, { added: 10 })]).route,
+    `tracked case variant must route like its canonical form: ${variant}`,
+  );
+}
+// And pin the absolute value, so "identical to canonical" cannot silently become
+// "identically wrong" if the canonical route is ever weakened.
+assert.equal(
+  classifyRoute([_rec(".Agents/custom.md", { untracked: true })]).route,
+  ROUTES.AGENT_HARNESS,
+);
 
 for (const p of ["README.md", "docs/guide.md", "docs/assets/diagram.png", "LICENSE", "NOTICE", "CHANGELOG.md", "nested/dir/file.mdx"]) {
   assert.equal(isCheapPath(p), true, `expected cheap: ${p}`);
@@ -317,6 +383,10 @@ assert.equal(_route([_rec("AGENTS.md", { added: 4 })]), ROUTES.AGENT_HARNESS);
 assert.equal(_route([_rec("CLAUDE.md", { added: 4 })]), ROUTES.AGENT_HARNESS);
 assert.equal(_route([_rec("opencode.json", { added: 4 })]), ROUTES.AGENT_HARNESS);
 assert.equal(_route([_rec("install.ps1", { added: 4 })]), ROUTES.AGENT_HARNESS);
+assert.equal(_route([_rec(".agents/skills/harness-check/SKILL.md", { added: 10 })]), ROUTES.AGENT_HARNESS);
+assert.equal(_route([_rec(".agents/hooks/pre-tool-safety.mjs", { added: 15 })]), ROUTES.AGENT_HARNESS);
+assert.equal(_route([_rec(".agents/agents/data-integrity-review/agent.md", { added: 20 })]), ROUTES.AGENT_HARNESS);
+
 assert.equal(
   _route(
     Array.from({ length: ARCH_MIN_FILES }, (_, i) =>

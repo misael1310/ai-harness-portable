@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -268,18 +269,120 @@ test("non-regular live target is marked liveUnreadable rather than liveMissing (
   assert.ok(plan.errors.some((e) => e.file === ".ai/DECISIONS.md" && e.code === "UNSAFE_FILE"));
 });
 
-test("symlinked live target or symlinked .ai root is rejected with incomplete status (AGY-07)", async (t) => {
+test("CR-19: junctioned .ai root is rejected with incomplete status", async (t) => {
+  const root = await fixture({
+    "outside/DECISIONS.md.incoming-20260829-142300": "## New\n",
+  });
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.rm(path.join(root, ".ai"), { recursive: true, force: true });
+  try {
+    await fs.symlink(path.join(root, "outside"), path.join(root, ".ai"), "junction");
+  } catch {
+    return t.skip("directory junction/symlink creation unavailable");
+  }
+  const plan = await buildPlan(root);
+  assert.equal(plan.status, "incomplete");
+  assert.ok(plan.errors.some((e) => e.code === "UNSAFE_ROOT"));
+});
+
+test("symlinked live target is rejected with incomplete status (AGY-07)", async (t) => {
   const root = await fixture({
     "outside.md": "secret",
     ".ai/DECISIONS.md.incoming-20260829-142300": "## New\n",
   });
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
   try {
     await fs.symlink(path.join(root, "outside.md"), path.join(root, ".ai", "DECISIONS.md"));
-  } catch {
-    return t.skip("file symlink creation requires privileges on this host");
+  } catch (err) {
+    if (err?.code === "EPERM" || err?.code === "EACCES") {
+      return t.skip("file symlink creation requires privileges on this host");
+    }
+    throw err;
   }
   const plan = await buildPlan(root);
   assert.equal(plan.status, "incomplete");
   assert.equal(plan.items[0].liveUnreadable, true);
   assert.ok(plan.errors.some((e) => e.code === "UNSAFE_FILE"));
+});
+
+test("R1-01: reconcile-state.mjs runs normally when invoked through a directory junction", (t) => {
+  const linkParent = os.tmpdir();
+  const linkName = `reconcile-r101-${process.pid}-${Date.now()}`;
+  const linkPath = path.join(linkParent, linkName);
+  t.after(() => fs.rm(linkPath, { recursive: true, force: true }));
+  return fs
+    .symlink(path.join(KIT_ROOT, ".ai"), linkPath, "junction")
+    .then(() => {
+      const stdout = execFileSync(process.execPath, [path.join(linkPath, "scripts", "reconcile-state.mjs"), "--json"], {
+        encoding: "utf8",
+      });
+      const parsed = JSON.parse(stdout);
+      assert.equal(parsed.status, "ok");
+    })
+    .catch((err) => {
+      if (err?.code === "EPERM" || err?.code === "EACCES") {
+        return t.skip("junction/symlink creation unavailable");
+      }
+      throw err;
+    });
+});
+
+test("CR-10: malformed incoming json is flagged even when liveMissing or identical", async (t) => {
+  const missingLiveRoot = await fixture({
+    ".ai/.harness-state.json.incoming-20260829-142300": "{ not json",
+  });
+  t.after(() => fs.rm(missingLiveRoot, { recursive: true, force: true }));
+  const planMissing = await buildPlan(missingLiveRoot);
+  assert.equal(planMissing.status, "incomplete");
+  assert.equal(planMissing.items[0].jsonParseError, true);
+  assert.ok(planMissing.errors.some((e) => e.code === "INVALID_JSON"));
+
+  const identicalInvalidRoot = await fixture({
+    ".ai/.harness-state.json": "{ not json",
+    ".ai/.harness-state.json.incoming-20260829-142300": "{ not json",
+  });
+  t.after(() => fs.rm(identicalInvalidRoot, { recursive: true, force: true }));
+  const planIdentical = await buildPlan(identicalInvalidRoot);
+  assert.equal(planIdentical.status, "incomplete");
+  assert.equal(planIdentical.items[0].jsonParseError, true);
+  assert.ok(planIdentical.errors.some((e) => e.code === "INVALID_JSON"));
+});
+
+test("CR-11: ## C# and ## C stay distinct while ## C# ## matches ## C#", async (t) => {
+  const root = await fixture({
+    ".ai/CONVENTIONS.md": "## C\nBody\n",
+    ".ai/CONVENTIONS.md.incoming-20260829-142300": "## C\nBody\n## C#\nSharp\n",
+  });
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const plan = await buildPlan(root);
+  assert.deepEqual(plan.items[0].missingSections, ["C#"]);
+
+  const closedRoot = await fixture({
+    ".ai/CONVENTIONS.md": "## C#\nSharp\n",
+    ".ai/CONVENTIONS.md.incoming-20260829-142300": "## C# ##\nSharp\n",
+  });
+  t.after(() => fs.rm(closedRoot, { recursive: true, force: true }));
+  const closedPlan = await buildPlan(closedRoot);
+  assert.deepEqual(closedPlan.items[0].missingSections, []);
+});
+
+test("CR-12: fence marker followed by text does not close a code block", async (t) => {
+  const incoming = [
+    "# D",
+    "## Real",
+    "````markdown",
+    "```ts",
+    "## Fake Heading",
+    "```",
+    "````",
+    "## Also Real",
+    "",
+  ].join("\n");
+  const root = await fixture({
+    ".ai/DECISIONS.md": "# D\n## Real\n",
+    ".ai/DECISIONS.md.incoming-20260829-142300": incoming,
+  });
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const plan = await buildPlan(root);
+  assert.deepEqual(plan.items[0].missingSections, ["Also Real"]);
 });

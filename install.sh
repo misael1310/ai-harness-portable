@@ -81,32 +81,69 @@ log "Destination: $TARGET_DIR"
 # Timestamp for this run, used to name any .incoming-<ts> sidecar written below.
 RUN_TS="$(date +%Y%m%d-%H%M%S)"
 
-# Reserves a sidecar name that cannot overwrite an earlier one, and RETURNS IT ALREADY CREATED.
-# The timestamp has one-second granularity and is evaluated once per run, so two installs in the
-# same second (a CI retry, a double-Enter) both resolved to the same name and the second silently
-# replaced a delivery nobody had merged yet.
-#
-# The reservation is an atomic exclusive create (`set -C` / noclobber), not a test-then-write.
-# A plain `[[ -e ]]` check followed by `cp` is a TOCTOU race: two concurrent installs into one
-# destination can both observe "absent" and both write the same name, and `cp` overwrites an
-# ordinary file whether or not any force flag is passed. Losing a delivery is the exact failure
-# this function exists to prevent, so the check and the claim have to be the same operation.
-#
-# The `-N` disambiguator deliberately stays inside the suffix grammar
-# `.ai/scripts/reconcile-state.mjs` parses -- adding sub-second or PID entropy instead would
-# produce a name the detector no longer recognizes, hiding the sidecar completely.
-sidecar_path() {
-  local base="$1" candidate n=2
-  candidate="$base.incoming-$RUN_TS"
-  until (set -C; : > "$candidate") 2>/dev/null; do
-    candidate="$base.incoming-$RUN_TS-$n"
+# Checks whether an existing sidecar for `$dst_file` already has byte-identical content.
+has_identical_sidecar() {
+  local src_file="$1" dst_file="$2"
+  local dst_dir dst_base candidate suffix
+  dst_dir="$(dirname -- "$dst_file")"
+  dst_base="$(basename -- "$dst_file")"
+  [[ -d "$dst_dir" ]] || return 1
+  for candidate in "$dst_dir/$dst_base.incoming-"*; do
+    [[ -f "$candidate" && ! -L "$candidate" ]] || continue
+    suffix="${candidate#"$dst_dir/$dst_base.incoming-"}"
+    [[ "$suffix" =~ ^[0-9]{8}-[0-9]{6}(-[0-9]+)?$ ]] || continue
+    if cmp -s "$src_file" "$candidate"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Writes a sidecar only when no identical sidecar already exists for `$dst_file`, staging into a
+# temp file first and publishing atomically via `ln` (or noclobber fallback) so an interrupted
+# copy can never leave a truncated `.incoming-*` sidecar behind.
+write_sidecar_if_needed() {
+  local src_file="$1" dst_file="$2"
+  local dst_dir tmp_file candidate n=2
+  if has_identical_sidecar "$src_file" "$dst_file"; then
+    return 0
+  fi
+  dst_dir="$(dirname -- "$dst_file")"
+  tmp_file="$(mktemp "$dst_dir/.tmp-sidecar.XXXXXX")" || {
+    err "Could not create temporary sidecar file in $dst_dir."
+    exit 1
+  }
+  if ! cp -a "$src_file" "$tmp_file"; then
+    rm -f "$tmp_file"
+    err "Failed to stage sidecar copy for $dst_file."
+    exit 1
+  fi
+
+  candidate="$dst_file.incoming-$RUN_TS"
+  while true; do
+    if ln "$tmp_file" "$candidate" 2>/dev/null; then
+      rm -f "$tmp_file"
+      return 0
+    fi
+    if [[ ! -e "$candidate" && ! -L "$candidate" ]]; then
+      if (set -C; : > "$candidate") 2>/dev/null; then
+        if cp -a "$tmp_file" "$candidate"; then
+          rm -f "$tmp_file"
+          return 0
+        fi
+        rm -f "$candidate" "$tmp_file"
+        err "Failed to write sidecar copy for $dst_file."
+        exit 1
+      fi
+    fi
+    candidate="$dst_file.incoming-$RUN_TS-$n"
     n=$((n + 1))
     if [[ $n -gt 1000 ]]; then
-      err "Could not reserve a sidecar name for $base after 1000 attempts."
+      rm -f "$tmp_file"
+      err "Could not reserve a sidecar name for $dst_file after 1000 attempts."
       exit 1
     fi
   done
-  printf '%s' "$candidate"
 }
 
 # Files that accumulate the CONSUMER'S OWN content once the harness is in use. The kit ships
@@ -182,8 +219,27 @@ payload_files() {
   find "$1" -type d -name "$EXCLUDED_DIR" -prune -o -type f -print0
 }
 
-payload_count() {
-  payload_files "$1" | tr -cd '\0' | wc -c | tr -d ' '
+# Collects `payload_files` into global `PAYLOAD_LIST` and propagates any `find` exit failure
+# instead of letting process substitution swallow traversal errors.
+collect_payload_files() {
+  local root="$1" item rc="" seen_rc=0
+  PAYLOAD_LIST=()
+  while IFS= read -r -d '' item; do
+    if [[ "$item" == $'\x01RC:'* ]]; then
+      rc="${item#$'\x01RC:'}"
+      seen_rc=1
+      break
+    fi
+    PAYLOAD_LIST+=("$item")
+  done < <(
+    find_rc=0
+    payload_files "$root" || find_rc=$?
+    printf '\x01RC:%d\0' "$find_rc"
+  )
+  if [[ $seen_rc -ne 1 || "$rc" != "0" ]]; then
+    err "Failed to enumerate payload files under: $root"
+    exit 1
+  fi
 }
 
 ENTRIES=(
@@ -231,8 +287,8 @@ assert_dest_path_safe() {
         err "Destination parent resolves outside target root: $rel_so_far"
         exit 1
       fi
-    elif [[ -d "$cur" ]]; then
-      err "Destination file path is an existing directory: $rel_so_far"
+    elif [[ ! -f "$cur" ]]; then
+      err "Destination file path is not a regular file: $rel_so_far"
       exit 1
     fi
   done
@@ -251,7 +307,8 @@ for entry in "${ENTRIES[@]}"; do
   [[ ! -e "$src" ]] && continue
 
   if [[ -d "$src" ]]; then
-    while IFS= read -r -d '' f; do
+    collect_payload_files "$src"
+    for f in "${PAYLOAD_LIST[@]}"; do
       rel="${f#"$src"/}"
       assert_dest_path_safe "$TARGET_DIR" "$entry/$rel"
       if should_preserve "$f" "$dst/$rel" "$entry/$rel"; then
@@ -259,7 +316,7 @@ for entry in "${ENTRIES[@]}"; do
       elif [[ -e "$dst/$rel" ]]; then
         collisions+=("$entry/$rel")
       fi
-    done < <(payload_files "$src")
+    done
   else
     assert_dest_path_safe "$TARGET_DIR" "$entry"
     if should_preserve "$src" "$dst" "$entry"; then
@@ -279,8 +336,8 @@ for entry in "${ENTRIES[@]}"; do
   if [[ ! -e "$src" ]]; then
     printf '  - %s (missing from staging directory, skipped)\n' "$entry"
   elif [[ -d "$src" ]]; then
-    n=$(payload_count "$src")
-    printf '  - %s (%s file(s))\n' "$entry" "$n"
+    collect_payload_files "$src"
+    printf '  - %s (%s file(s))\n' "$entry" "${#PAYLOAD_LIST[@]}"
   else
     printf '  - %s (1 file)\n' "$entry"
   fi
@@ -292,40 +349,11 @@ if [[ ${#preserved[@]} -gt 0 ]]; then
   log "The incoming scaffold for each is written beside it as <name>.incoming-$RUN_TS to merge by hand."
 fi
 
-if [[ ${#collisions[@]} -gt 0 ]]; then
-  warn "Collisions detected (${#collisions[@]} file(s) already exist at destination):"
-  for c in "${collisions[@]}"; do printf '  - %s\n' "$c"; done
-  if [[ $FORCE -ne 1 ]]; then
-    err "Refusing to overwrite. Re-run with --force to overwrite, or move/remove the colliding files."
-    exit 1
-  fi
-  if [[ $YES -ne 1 ]]; then
-    read -r -p "Type 'overwrite' to confirm overwriting the ${#collisions[@]} file(s) above: " reply
-    if [[ "$reply" != "overwrite" ]]; then
-      err "Aborted by user."
-      exit 1
-    fi
-  fi
-fi
-
 # Reports whether any named hook group in a hooks.json is active.
-# Prints exactly one of: enabled | disabled | unknown.
-#
-# Two rules make this safe, and both are easy to get backwards:
-#
-# 1. `enabled` DEFAULTS TO TRUE. A group is treated as disabled only when it carries the
-#    literal boolean `false`. A missing key, a string "true", a differently-cased key, or any
-#    other value all mean active — asking "is anything explicitly true?" would report a
-#    default-on config as safe to overwrite.
-# 2. The JSON is parsed, not text-searched. A substring search over the raw bytes was defeated
-#    three separate ways in testing, including a JSON-legal escape of the key name. Anything
-#    this function cannot read or parse is `unknown`, never `disabled`.
-# Node is used only here, and only when the destination ALREADY has a hooks.json — a first
-# install never calls this function and never needs Node. The two `unknown` variants are
-# distinct so the refusal below can name its cause instead of leaving the user guessing.
+# Prints exactly one of: enabled | disabled | unknown*.
 hooks_group_state() {
   local file="$1" state
-  [[ -r "$file" ]] || { printf 'unknown-unreadable'; return; }
+  [[ -f "$file" && ! -L "$file" && -r "$file" ]] || { printf 'unknown-unreadable'; return; }
   command -v node >/dev/null 2>&1 || { printf 'unknown-no-parser'; return; }
   state=$(node -e '
     const fs = require("node:fs");
@@ -346,15 +374,11 @@ hooks_group_state() {
   printf '%s' "${state:-unknown}"
 }
 
-# Active-protection guard. The shipped .agents/hooks.json disables every hook group, so a
-# reinstall over a destination that has enabled one would silently switch that protection off.
-# `unknown` is treated exactly like `enabled`: a file we cannot read is not evidence that
-# nothing is protected. --force and --yes deliberately do NOT satisfy this confirmation, and
-# neither does piping the phrase in — turning off a consumer's active safety hooks should
-# never happen unattended.
+# Active-protection guard. Evaluated before the collision exit so `--dry-run` without `--force`
+# still reports active hooks at the destination.
 dest_hooks="$TARGET_DIR/.agents/hooks.json"
 dest_hooks_state="disabled"
-if [[ -e "$dest_hooks" ]]; then
+if [[ -e "$dest_hooks" || -L "$dest_hooks" ]]; then
   dest_hooks_state=$(hooks_group_state "$dest_hooks")
 fi
 
@@ -362,7 +386,7 @@ fi
 case "$dest_hooks_state" in
   enabled)            state_reason="it has at least one active hook group" ;;
   unknown-no-parser)  state_reason="node is not on PATH, so its contents could not be verified; install Node 18+ or inspect the file yourself" ;;
-  unknown-unreadable) state_reason="it could not be read" ;;
+  unknown-unreadable) state_reason="it could not be read as a regular file" ;;
   unknown-shape)      state_reason="it is not valid JSON, or its top level is not an object" ;;
   *)                  state_reason="its contents could not be verified" ;;
 esac
@@ -370,6 +394,22 @@ esac
 if [[ $DRY_RUN -eq 1 && "$dest_hooks_state" != "disabled" ]]; then
   warn "Note: the destination .agents/hooks.json is not verifiably disabled — $state_reason."
   warn "A real run would stop and require an interactive confirmation before overwriting it."
+fi
+
+if [[ ${#collisions[@]} -gt 0 ]]; then
+  warn "Collisions detected (${#collisions[@]} file(s) already exist at destination):"
+  for c in "${collisions[@]}"; do printf '  - %s\n' "$c"; done
+  if [[ $FORCE -ne 1 ]]; then
+    err "Refusing to overwrite. Re-run with --force to overwrite, or move/remove the colliding files."
+    exit 1
+  fi
+  if [[ $YES -ne 1 && $DRY_RUN -ne 1 ]]; then
+    read -r -p "Type 'overwrite' to confirm overwriting the ${#collisions[@]} file(s) above: " reply
+    if [[ "$reply" != "overwrite" ]]; then
+      err "Aborted by user."
+      exit 1
+    fi
+  fi
 fi
 
 if [[ $DRY_RUN -ne 1 && "$dest_hooks_state" != "disabled" ]]; then
@@ -393,6 +433,7 @@ fi
 
 # Phase 2 — copy.
 copied=0
+actual_preserved=0
 for entry in "${ENTRIES[@]}"; do
   src="$SOURCE_DIR/$entry"
   dst="$TARGET_DIR/$entry"
@@ -401,24 +442,26 @@ for entry in "${ENTRIES[@]}"; do
   if [[ -d "$src" ]]; then
     mkdir -p "$dst"
     # Copied file by file rather than with `cp -a "$src/."`, because a bulk recursive copy
-    # cannot skip an excluded tree. Routing through payload_files guarantees the copy ships
-    # exactly what the payload listing above promised. -a still preserves each file's attrs;
-    # empty directories are not recreated, which no shipped entry relies on.
-    while IFS= read -r -d '' f; do
+    # cannot skip an excluded tree. Routing through collect_payload_files guarantees the copy
+    # ships exactly what the payload listing above promised.
+    collect_payload_files "$src"
+    for f in "${PAYLOAD_LIST[@]}"; do
       rel="${f#"$src"/}"
       mkdir -p "$dst/$(dirname "$rel")"
       if should_preserve "$f" "$dst/$rel" "$entry/$rel"; then
-        cp -a "$f" "$(sidecar_path "$dst/$rel")"
+        write_sidecar_if_needed "$f" "$dst/$rel"
+        actual_preserved=$((actual_preserved + 1))
         continue
       fi
       cp -a "$f" "$dst/$rel"
       copied=$((copied + 1))
-    done < <(payload_files "$src")
+    done
   else
     # No current STATE_FILES entry is a top-level file, so this guard never fires today. It is
     # here so that adding one later cannot silently bypass the preservation rule.
     if should_preserve "$src" "$dst" "$entry"; then
-      cp -a "$src" "$(sidecar_path "$dst")"
+      write_sidecar_if_needed "$src" "$dst"
+      actual_preserved=$((actual_preserved + 1))
     else
       cp -a "$src" "$dst"
       copied=$((copied + 1))
@@ -427,8 +470,8 @@ for entry in "${ENTRIES[@]}"; do
 done
 
 log "Installed $copied file(s)."
-if [[ ${#preserved[@]} -gt 0 ]]; then
-  log "Preserved ${#preserved[@]} file(s) holding your content; their incoming scaffolds are beside them as *.incoming-$RUN_TS."
+if [[ $actual_preserved -gt 0 ]]; then
+  log "Preserved $actual_preserved file(s) holding your content; their incoming scaffolds are beside them as *.incoming-$RUN_TS (skipped if an identical sidecar already existed)."
   log "Action required: run 'node .ai/scripts/reconcile-state.mjs' in the destination to list what"
   log "                 the incoming scaffolds add, then /harness-reconcile to merge them."
 fi

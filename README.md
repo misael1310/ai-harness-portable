@@ -208,8 +208,9 @@ being installed on `PATH`. To remove:
 ### Node.js 18+
 
 The harness's rotation script (`.ai/scripts/rotate-handoff.mjs`), archive script
-(`.ai/scripts/archive-plan.mjs`), and Claude Code hooks (`.claude/hooks/*.mjs`)
-are ESM modules. They require Node 18+ on `PATH`. Without Node:
+(`.ai/scripts/archive-plan.mjs`), reconciliation detector (`.ai/scripts/reconcile-state.mjs`),
+Claude Code hooks (`.claude/hooks/*.mjs`), and Antigravity hooks (`.agents/hooks/*.mjs`) are ESM
+modules. They require Node 18+ on `PATH`. Without Node:
 
 - The `SessionStart` status hook fails silently (does not block the session).
 - Handoff rotation cannot run automatically; users must hand-rotate
@@ -217,6 +218,10 @@ are ESM modules. They require Node 18+ on `PATH`. Without Node:
 - Block-destructive and protect-sensitive-paths PreToolUse hooks fail open
   (commands proceed). **For pure-Node-less projects, port the hooks to your
   shell environment before removing Node.**
+- For Antigravity hooks (`.agents/hooks/*.mjs`) when enabled, without Node on `PATH` — or on a
+  handler crash, timeout, or invalid JSON — Antigravity CLI `1.5.25+` fails open (the tool call
+  proceeds to the default policy), whereas explicit `"deny"` responses with exit `0` still block
+  (CLI `1.5.19` measured fail-closed; App failure semantics are unmeasured).
 - `install.sh` cannot verify an **existing** `.agents/hooks.json` at the
   destination, so a reinstall over one refuses rather than risk switching off
   active protection silently; it names Node as the cause. A first install into a

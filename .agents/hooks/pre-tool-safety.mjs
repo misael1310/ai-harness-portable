@@ -33,13 +33,14 @@
  *   candidate that cannot be canonicalized at all answers `force_ask`.
  *
  * The exit code is always 0. The decision travels in the JSON body, which is the documented
- * channel; a non-zero exit has undocumented semantics here and could be read as a crashed
- * handler, which is precisely the fail-open case this hook must avoid.
+ * channel; a non-zero exit (or timeout/invalid JSON) fails open on Antigravity CLI 1.5.25+,
+ * whereas CLI 1.5.19 measured fail-closed. Always exit 0 with an explicit JSON decision.
  */
 
 import { stdin } from "node:process";
 import { realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const DECISIONS = Object.freeze({
   ALLOW: "allow",
@@ -196,7 +197,7 @@ export const DENY_COMMAND_RULES = Object.freeze([
   },
   // `git clean -f` alone already deletes untracked files, so any force flag is denied.
   {
-    re: new RegExp(GIT_ANY + String.raw`clean\b[^|;&\n]*?\s-[a-zA-Z]*f`, "i"),
+    re: new RegExp(GIT_ANY + String.raw`clean\b[^|;&\n]*?\s(?:-[a-zA-Z]*f|--force\b)`, "i"),
     code: REASON_CODES.GIT_MUTATION_DENIED,
   },
   {
@@ -208,8 +209,22 @@ export const DENY_COMMAND_RULES = Object.freeze([
     code: REASON_CODES.GIT_MUTATION_DENIED,
   },
 
-  { re: /\brm\s+-rf\b/i, code: REASON_CODES.DESTRUCTIVE_FS_DENIED },
-  { re: /\bRemove-Item\b.*-Recurse\b.*-Force\b/i, code: REASON_CODES.DESTRUCTIVE_FS_DENIED },
+  {
+    re: /\brm\b(?=[^|;&\n]*\s(?:-[a-zA-Z]*r[a-zA-Z]*(?=\s|$)|--recursive(?=\s|$)))(?=[^|;&\n]*\s(?:-[a-zA-Z]*f[a-zA-Z]*(?=\s|$)|--force(?=\s|$)))/i,
+    code: REASON_CODES.DESTRUCTIVE_FS_DENIED,
+  },
+  {
+    re: /\bRemove-Item\b(?=[^|;&\n]*\s-Recurse\b)(?=[^|;&\n]*\s-Force\b)/i,
+    code: REASON_CODES.DESTRUCTIVE_FS_DENIED,
+  },
+  {
+    re: /\b(?:rmdir|rd)\b[^|;&\n]*?\s\/s(?=\s|$)/i,
+    code: REASON_CODES.DESTRUCTIVE_FS_DENIED,
+  },
+  {
+    re: /\bdel\b[^|;&\n]*?\s\/s(?=\s|$)/i,
+    code: REASON_CODES.DESTRUCTIVE_FS_DENIED,
+  },
 
   {
     re: /\bnpm\s+(install|i|ci|exec|uninstall|update|publish)\b/i,
@@ -256,6 +271,7 @@ const ENCODED_POWERSHELL = /(^|\s)-e(nc(odedcommand)?)?\s+[A-Za-z0-9+/=]{16,}/i;
 export function deobfuscateCommand(command) {
   return command
     .replace(/\$\{IFS\}|\$IFS/g, " ")
+    .replace(/"([^"\n]*)"|'([^'\n]*)'/g, (_, d, s) => (d ?? s).replace(/[|;&]/g, " "))
     .replace(/["'`^]/g, "")
     .replace(/\s+/g, " ");
 }
@@ -413,12 +429,49 @@ function _popResolvedParent(currentPath) {
   return parts.join("/");
 }
 
+function _createFsBudget(maxLookups = MAX_FS_LOOKUPS, maxMs = MAX_FS_RESOLUTION_MS) {
+  return {
+    lookups: 0,
+    maxLookups,
+    deadline: Date.now() + maxMs,
+    exhausted: false,
+    cache: new Map(),
+  };
+}
+
+function _boundedRealpath(targetPath, budget) {
+  if (!budget) {
+    try {
+      return { ok: true, value: realpathSync.native(targetPath) };
+    } catch {
+      return { ok: false, exhausted: false };
+    }
+  }
+  if (budget.cache.has(targetPath)) {
+    const cached = budget.cache.get(targetPath);
+    return cached === null ? { ok: false, exhausted: false } : { ok: true, value: cached };
+  }
+  if (budget.exhausted || budget.lookups >= budget.maxLookups || Date.now() > budget.deadline) {
+    budget.exhausted = true;
+    return { ok: false, exhausted: true };
+  }
+  budget.lookups += 1;
+  try {
+    const value = realpathSync.native(targetPath);
+    budget.cache.set(targetPath, value);
+    return { ok: true, value };
+  } catch {
+    budget.cache.set(targetPath, null);
+    return { ok: false, exhausted: false };
+  }
+}
+
 /**
  * Resolves the longest existing ancestor through the OS before collapsing `..` segments so a
  * junction/symlink followed by `..` expands to its true target rather than cancelling lexically.
- * Returns `{ resolved, ancestorResolved, hasUnresolvedTraversal }`.
+ * Returns `{ resolved, ancestorResolved, hasUnresolvedTraversal, budgetExceeded? }`.
  */
-function _resolvePathWithStatus(osPath, isUnc = false) {
+function _resolvePathWithStatus(osPath, isUnc = false, budget = null) {
   if (!osPath) return { resolved: osPath, ancestorResolved: false, hasUnresolvedTraversal: false };
   // Never pay blocking network syscalls for UNC shares; lexical screening already caught secrets,
   // and non-secret UNC paths fail closed to `force_ask` (`ancestorResolved: false`).
@@ -443,21 +496,38 @@ function _resolvePathWithStatus(osPath, isUnc = false) {
     rawSegments = osPath.split("/").filter((s) => s !== "" && s !== ".");
   }
 
+  if (rawSegments.length > MAX_PATH_SEGMENTS) {
+    return {
+      resolved: normalizePath(osPath),
+      ancestorResolved: false,
+      hasUnresolvedTraversal: rawSegments.includes(".."),
+      budgetExceeded: true,
+    };
+  }
+
   // When `..` is present, Windows Win32 APIs collapse `link/..` lexically before resolving the
   // reparse point, so we must walk left-to-right and expand each existing segment before popping.
   if (rawSegments.includes("..")) {
     let currentPath;
     let startIdx = 0;
     if (prefix) {
-      try {
-        currentPath = normalizePath(realpathSync.native(prefix));
-      } catch {
+      const resPrefix = _boundedRealpath(prefix, budget);
+      if (resPrefix.exhausted) {
+        return {
+          resolved: normalizePath(osPath),
+          ancestorResolved: false,
+          hasUnresolvedTraversal: true,
+          budgetExceeded: true,
+        };
+      }
+      if (!resPrefix.ok) {
         return {
           resolved: normalizePath(osPath),
           ancestorResolved: false,
           hasUnresolvedTraversal: true,
         };
       }
+      currentPath = normalizePath(resPrefix.value);
     } else {
       if (rawSegments[0] === "..") {
         return {
@@ -466,16 +536,24 @@ function _resolvePathWithStatus(osPath, isUnc = false) {
           hasUnresolvedTraversal: true,
         };
       }
-      try {
-        currentPath = normalizePath(realpathSync.native(rawSegments[0]));
-        startIdx = 1;
-      } catch {
+      const resFirst = _boundedRealpath(rawSegments[0], budget);
+      if (resFirst.exhausted) {
+        return {
+          resolved: normalizePath(osPath),
+          ancestorResolved: false,
+          hasUnresolvedTraversal: true,
+          budgetExceeded: true,
+        };
+      }
+      if (!resFirst.ok) {
         return {
           resolved: normalizePath(osPath),
           ancestorResolved: false,
           hasUnresolvedTraversal: true,
         };
       }
+      currentPath = normalizePath(resFirst.value);
+      startIdx = 1;
     }
 
     for (let i = startIdx; i < rawSegments.length; i += 1) {
@@ -485,9 +563,16 @@ function _resolvePathWithStatus(osPath, isUnc = false) {
         continue;
       }
       const next = currentPath.endsWith("/") ? `${currentPath}${seg}` : `${currentPath}/${seg}`;
-      try {
-        currentPath = normalizePath(realpathSync.native(next));
-      } catch {
+      const resNext = _boundedRealpath(next, budget);
+      if (resNext.exhausted) {
+        return {
+          resolved: normalizePath(osPath),
+          ancestorResolved: false,
+          hasUnresolvedTraversal: true,
+          budgetExceeded: true,
+        };
+      }
+      if (!resNext.ok) {
         const tail = rawSegments.slice(i);
         const combined = currentPath.endsWith("/")
           ? `${currentPath}${tail.join("/")}`
@@ -498,6 +583,7 @@ function _resolvePathWithStatus(osPath, isUnc = false) {
           hasUnresolvedTraversal: tail.includes(".."),
         };
       }
+      currentPath = normalizePath(resNext.value);
     }
     return {
       resolved: normalizePath(currentPath),
@@ -510,18 +596,24 @@ function _resolvePathWithStatus(osPath, isUnc = false) {
     const sub = rawSegments.slice(0, depth).join("/");
     const candidate = prefix ? `${prefix}${sub}` : sub;
     if (!candidate) continue;
-    try {
-      const real = realpathSync.native(candidate);
+    const resCand = _boundedRealpath(candidate, budget);
+    if (resCand.exhausted) {
+      return {
+        resolved: normalizePath(osPath),
+        ancestorResolved: false,
+        hasUnresolvedTraversal: rawSegments.includes(".."),
+        budgetExceeded: true,
+      };
+    }
+    if (resCand.ok) {
       const tail = rawSegments.slice(depth);
-      const realNormalized = normalizePath(real);
+      const realNormalized = normalizePath(resCand.value);
       const combined = tail.length ? `${realNormalized}/${tail.join("/")}` : realNormalized;
       return {
         resolved: normalizePath(combined),
         ancestorResolved: true,
         hasUnresolvedTraversal: tail.includes(".."),
       };
-    } catch {
-      // This ancestor does not exist; try a shorter one.
     }
   }
 
@@ -566,7 +658,7 @@ function _workspaceBaseFrom(payload) {
  * `anchored: false` / `ancestorResolved: false` so read screens fail closed to `force_ask` after
  * lexical secret checks.
  */
-export function canonicalizeCandidate(raw, workspaceBase = null) {
+export function canonicalizeCandidate(raw, workspaceBase = null, budget = null) {
   const normalized = normalizePath(raw);
   const prep = _prepareOsPath(raw);
   if (!normalized || !prep) return null;
@@ -590,7 +682,7 @@ export function canonicalizeCandidate(raw, workspaceBase = null) {
   const getResolution = () => {
     if (memoResolution === undefined) {
       memoResolution = anchored
-        ? _resolvePathWithStatus(osTarget, prep.isUnc)
+        ? _resolvePathWithStatus(osTarget, prep.isUnc, budget)
         : { resolved: normalized, ancestorResolved: false, hasUnresolvedTraversal: false };
     }
     return memoResolution;
@@ -638,11 +730,11 @@ function _isManagedWorktreeRoot(normalized) {
   return true;
 }
 
-function _worktreeRootsFrom(payload) {
+function _worktreeRootsFrom(payload, budget = null) {
   if (!Array.isArray(payload?.workspacePaths)) return [];
   const roots = [];
   for (const entry of payload.workspacePaths.slice(0, MAX_WORKSPACE_PATHS)) {
-    const candidate = canonicalizeCandidate(entry);
+    const candidate = canonicalizeCandidate(entry, null, budget);
     if (!candidate || !_isManagedWorktreeRoot(candidate.normalized)) continue;
     roots.push(candidate);
   }
@@ -665,22 +757,6 @@ function _formMatchesSecret(form, rootForms) {
   return SECRET_PATH_PATTERNS.some((re) => re.test(form));
 }
 
-function _matchesSecretPattern(candidate, worktreeRoots = []) {
-  const normRoots = worktreeRoots.map((r) => r.normalized).filter(_isManagedWorktreeRoot);
-  if (
-    _formMatchesSecret(candidate.normalized, normRoots) ||
-    (candidate.anchoredNormalized &&
-      candidate.anchoredNormalized !== candidate.normalized &&
-      _formMatchesSecret(candidate.anchoredNormalized, normRoots))
-  ) {
-    return true;
-  }
-  const resolvedRoots = worktreeRoots
-    .map((r) => r.resolved)
-    .filter(_isManagedWorktreeRoot);
-  return _formMatchesSecret(candidate.resolved, resolvedRoots);
-}
-
 function _matchesLexicalSecret(candidate, normRoots) {
   return (
     _formMatchesSecret(candidate.normalized, normRoots) ||
@@ -697,8 +773,9 @@ function _isAtOrUnder(form, sessionPath) {
 }
 
 function _isLexicalSelfReferential(candidate, sessionPaths) {
-  if (sessionPaths.length === 0) return false;
-  return sessionPaths.some(
+  const lexical = sessionPaths.lexical;
+  if (lexical.length === 0) return false;
+  return lexical.some(
     (sessionPath) =>
       _isAtOrUnder(candidate.normalized, sessionPath) ||
       (candidate.anchoredNormalized &&
@@ -707,29 +784,9 @@ function _isLexicalSelfReferential(candidate, sessionPaths) {
   );
 }
 
-function _isSelfReferential(candidate, sessionPaths) {
-  if (sessionPaths.length === 0) return false;
-  // Lexical form first, so the lazy filesystem resolution is only paid when it can change
-  // the answer.
-  if (_isLexicalSelfReferential(candidate, sessionPaths)) {
-    return true;
-  }
-  return sessionPaths.some((sessionPath) => _isAtOrUnder(candidate.resolved, sessionPath));
-}
-
 // ---------------------------------------------------------------------------
 // Payload access.
 // ---------------------------------------------------------------------------
-
-/** Case-insensitive lookup of a documented key. No aliases are accepted. */
-function _readArgument(args, key) {
-  if (!args || typeof args !== "object") return undefined;
-  const wanted = key.toLowerCase();
-  for (const [name, value] of Object.entries(args)) {
-    if (name.toLowerCase() === wanted) return value;
-  }
-  return undefined;
-}
 
 /**
  * Every value carried under `key`, at the top level and under the nested MCP `Arguments`
@@ -781,9 +838,42 @@ const MAX_ARGUMENT_NODES = 512;
 const MAX_ARGUMENT_DEPTH = 32;
 export const MAX_STDIN_BYTES = 1024 * 1024;
 export const MAX_PATH_STRING_LENGTH = 4096;
+export const MAX_PATH_SEGMENTS = 64;
+export const MAX_FS_LOOKUPS = 128;
+const MAX_FS_RESOLUTION_MS = 2000;
 export const MAX_FILTER_ENTRIES = 128;
 export const MAX_READ_CANDIDATES = 512;
 const MAX_COMMAND_LENGTH = 65536;
+const MAX_BRACE_EXPANSIONS = 16;
+
+const SECRET_GLOB_PROBES = Object.freeze([
+  ".env",
+  ".env.local",
+  "_.pem",
+  "_.key",
+  "_.p12",
+  "_.pfx",
+  "id_rsa",
+  "id_dsa",
+  "id_ecdsa",
+  "id_ed25519",
+  "deploy_rsa",
+  "deploy_ed25519",
+  ".npmrc",
+  ".yarnrc",
+  ".pnpmrc",
+  ".netrc",
+  ".aws",
+  ".gcp",
+  ".azure",
+  ".ssh",
+  ".gemini",
+  "secrets",
+  "credentials",
+  "token",
+  "secret",
+  "credential",
+]);
 
 /**
  * Whether the argument tree is a shape this file can actually screen. Answering `false` sends
@@ -800,8 +890,8 @@ const MAX_COMMAND_LENGTH = 65536;
  *    `JSON.parse` produces a distinct object per level, so it bounds neither depth nor breadth.
  *    Each collected path can cost a synchronous `realpath` — and a UNC path can block for
  *    seconds — so an attacker-sized array of unreachable hosts turns this handler into an
- *    unbounded stall. A stalled handler is decided by the runtime's undocumented timeout
- *    semantics, which may fail open, so cost has to be capped before it is ever paid.
+ *    unbounded stall. A stalled handler hits the host's timeout (which fails open from CLI
+ *    1.5.25 onward), so lookup cost has to be capped before it is ever paid.
  *
  * Grounded in OWASP LLM Top 10:2025 — LLM10 Unbounded Consumption for (2), LLM06 Excessive
  * Agency Prevention #1-#4 for (1): a guardrail that skips an argument is not a guardrail.
@@ -839,11 +929,75 @@ function _extractCall(payload) {
   return { name: name.trim(), args: envelope.args ?? payload.args };
 }
 
-function _sessionPathsFrom(payload) {
+function _sessionPathsFrom(payload, budget = null) {
   const raw = [payload?.transcriptPath, payload?.artifactDirectoryPath];
-  return raw
-    .map((value) => normalizePath(value))
-    .filter((value) => typeof value === "string" && value.length > 0);
+  const lexical = [];
+  const candidates = [];
+  for (const value of raw) {
+    const norm = normalizePath(value);
+    if (typeof norm === "string" && norm.length > 0) {
+      lexical.push(norm);
+      const cand = canonicalizeCandidate(value, null, budget);
+      if (cand) candidates.push(cand);
+    }
+  }
+  let resolvedCache = null;
+  const getResolved = () => {
+    if (resolvedCache !== null) return resolvedCache;
+    const all = new Set(lexical);
+    for (const cand of candidates) {
+      if (cand.anchored) {
+        const res = cand.resolution;
+        if (res.resolved) all.add(res.resolved);
+      }
+    }
+    resolvedCache = [...all];
+    return resolvedCache;
+  };
+  return { lexical, candidates, getResolved };
+}
+
+function _expandSimpleBraces(pattern) {
+  if (!pattern.includes("{") && !pattern.includes("}")) {
+    return { expanded: [pattern], unscreenable: false };
+  }
+  let results = [pattern];
+  while (results.some((item) => item.includes("{") || item.includes("}"))) {
+    const next = [];
+    for (const item of results) {
+      const open = item.indexOf("{");
+      const close = item.indexOf("}");
+      if (open === -1 || close === -1 || close < open) {
+        return { expanded: [pattern], unscreenable: true };
+      }
+      const body = item.slice(open + 1, close);
+      if (!body || body.includes("{")) {
+        return { expanded: [pattern], unscreenable: true };
+      }
+      const prefix = item.slice(0, open);
+      const suffix = item.slice(close + 1);
+      for (const part of body.split(",")) {
+        next.push(`${prefix}${part}${suffix}`);
+        if (next.length > MAX_BRACE_EXPANSIONS) {
+          return { expanded: [pattern], unscreenable: true };
+        }
+      }
+    }
+    results = next;
+  }
+  return { expanded: results, unscreenable: false };
+}
+
+function _globSegmentMatchesSecretProbe(segment) {
+  if (!segment || (!segment.includes("*") && !segment.includes("?"))) return false;
+  if (/^[*?]+$/.test(segment)) return false;
+  const collapsed = segment.replace(/\*+/g, "*");
+  const wildcardCount = (collapsed.match(/[*?]/g) || []).length;
+  if (wildcardCount > 4) return true;
+  const escaped = collapsed.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const regexSource = `^${escaped.replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")}$`;
+  const re = new RegExp(regexSource, "i");
+  return SECRET_GLOB_PROBES.some((probe) => re.test(probe));
 }
 
 // ---------------------------------------------------------------------------
@@ -856,7 +1010,8 @@ const _decide = (decision, reason) => ({ decision, reason });
  * Screens all path candidates in strict precedence (`deny` > `force_ask` > `allow`) so an
  * unanchored decoy root can never downgrade a secret sibling from `deny` to `force_ask`.
  */
-function _screenCandidates(candidates, sessionPaths, normRoots, resolvedRoots) {
+function _screenCandidates(candidates, sessionPaths, worktreeRoots = []) {
+  const normRoots = worktreeRoots.map((r) => r.normalized).filter(_isManagedWorktreeRoot);
   for (const candidate of candidates) {
     if (_isLexicalSelfReferential(candidate, sessionPaths)) {
       return _decide(DECISIONS.DENY, REASON_CODES.SELF_TRANSCRIPT_READ_DENIED);
@@ -866,25 +1021,36 @@ function _screenCandidates(candidates, sessionPaths, normRoots, resolvedRoots) {
     }
   }
 
+  const anchoredCandidates = candidates.filter((c) => c.anchored);
+  if (anchoredCandidates.length > 0) {
+    const resolvedRoots = worktreeRoots.map((r) => r.resolved).filter(_isManagedWorktreeRoot);
+    const allSessionPaths = sessionPaths.getResolved();
+    for (const candidate of anchoredCandidates) {
+      const res = candidate.resolution;
+      if (
+        allSessionPaths.some(
+          (sessionPath) =>
+            _isAtOrUnder(candidate.normalized, sessionPath) ||
+            (candidate.anchoredNormalized &&
+              candidate.anchoredNormalized !== candidate.normalized &&
+              _isAtOrUnder(candidate.anchoredNormalized, sessionPath)) ||
+            _isAtOrUnder(res.resolved, sessionPath),
+        )
+      ) {
+        return _decide(DECISIONS.DENY, REASON_CODES.SELF_TRANSCRIPT_READ_DENIED);
+      }
+      if (_formMatchesSecret(res.resolved, resolvedRoots)) {
+        return _decide(DECISIONS.DENY, REASON_CODES.SENSITIVE_PATH_DENIED);
+      }
+    }
+  }
+
   for (const candidate of candidates) {
     if (!candidate.anchored) {
       return _decide(DECISIONS.FORCE_ASK, REASON_CODES.UNRESOLVABLE_PATH_REVIEW_REQUIRED);
     }
-  }
-
-  for (const candidate of candidates) {
     const res = candidate.resolution;
-    if (sessionPaths.some((sessionPath) => _isAtOrUnder(res.resolved, sessionPath))) {
-      return _decide(DECISIONS.DENY, REASON_CODES.SELF_TRANSCRIPT_READ_DENIED);
-    }
-    if (_formMatchesSecret(res.resolved, resolvedRoots)) {
-      return _decide(DECISIONS.DENY, REASON_CODES.SENSITIVE_PATH_DENIED);
-    }
-  }
-
-  for (const candidate of candidates) {
-    const res = candidate.resolution;
-    if (!res.ancestorResolved || res.hasUnresolvedTraversal) {
+    if (!res.ancestorResolved || res.hasUnresolvedTraversal || res.budgetExceeded) {
       return _decide(DECISIONS.FORCE_ASK, REASON_CODES.UNRESOLVABLE_PATH_REVIEW_REQUIRED);
     }
   }
@@ -895,7 +1061,14 @@ function _screenCandidates(candidates, sessionPaths, normRoots, resolvedRoots) {
  * Mediates every path a read-only call can reach: its root, and each filter entry joined onto
  * that root. Returns a decision, or `null` when nothing objectionable was found.
  */
-function _screenReadOnlyPaths(toolName, args, sessionPaths, worktreeRoots = [], workspaceBase = { kind: "none" }) {
+function _screenReadOnlyPaths(
+  toolName,
+  args,
+  sessionPaths,
+  worktreeRoots = [],
+  workspaceBase = { kind: "none" },
+  budget = null,
+) {
   const schema = ARGUMENT_KEYS[toolName];
   const rootValues = schema.roots.flatMap((key) => _readArgumentValues(args, key));
 
@@ -908,13 +1081,14 @@ function _screenReadOnlyPaths(toolName, args, sessionPaths, worktreeRoots = [], 
 
   // Every supplied root is screened, and the entry globs are joined onto every one of them.
   // Screening only the first would let a decoy root carry the verdict for a secret sibling.
-  const roots = rootValues.map((value) => canonicalizeCandidate(value, workspaceBase));
+  const roots = rootValues.map((value) => canonicalizeCandidate(value, workspaceBase, budget));
   if (roots.some((r) => !r)) {
     return _decide(DECISIONS.FORCE_ASK, REASON_CODES.UNRESOLVABLE_PATH_REVIEW_REQUIRED);
   }
 
   const candidates = [...roots];
   let filterEntryCount = 0;
+  let needsGlobReview = false;
   for (const key of schema.entries) {
     for (const entry of _readArgumentValues(args, key).flatMap((v) => _toEntryList(v))) {
       filterEntryCount += 1;
@@ -928,22 +1102,45 @@ function _screenReadOnlyPaths(toolName, args, sessionPaths, worktreeRoots = [], 
         return _decide(DECISIONS.FORCE_ASK, REASON_CODES.MALFORMED_SAFETY_INPUT);
       }
       // A filter entry is a glob or a bare extension, not a literal path, so it is matched in
-      // three forms. Without the wildcard-free form, `*.env` reads as the segment `*.env`,
+      // multiple forms. Without the wildcard-free form, `*.env` reads as the segment `*.env`,
       // which no secret pattern matches even though the glob reaches `.env`; without the
       // suffix form, `Extensions: ["key"]` reaches every private key while matching nothing.
       const relative = entry.replace(/^(?:\.[\\/]+|[\\/]+)+/, "");
       if (!relative) {
         return _decide(DECISIONS.FORCE_ASK, REASON_CODES.UNRESOLVABLE_PATH_REVIEW_REQUIRED);
       }
-      const wildcardFree = relative.replace(/[*?]/g, "");
-      const forms = new Set([relative, wildcardFree]);
-      if (wildcardFree && !/[/.]/.test(wildcardFree)) forms.add(`.${wildcardFree}`);
+
+      const { expanded, unscreenable } = _expandSimpleBraces(relative);
+      if (unscreenable) needsGlobReview = true;
+
+      const forms = new Set();
+      const addFormVariants = (pattern) => {
+        const wildcardFree = pattern.replace(/[*?]/g, "");
+        forms.add(pattern);
+        if (wildcardFree) {
+          forms.add(wildcardFree);
+          if (!/[/.]/.test(wildcardFree)) forms.add(`.${wildcardFree}`);
+        }
+      };
+
+      for (const exp of expanded) {
+        addFormVariants(exp);
+        if (/[\[\]]/.test(exp)) {
+          needsGlobReview = true;
+          addFormVariants(exp.replace(/[\[\]]/g, ""));
+        }
+        const segs = exp.replace(/\\/g, "/").split("/").filter(Boolean);
+        if (segs.some((seg) => _globSegmentMatchesSecretProbe(seg))) {
+          needsGlobReview = true;
+        }
+      }
+
       if (candidates.length + roots.length * forms.size > MAX_READ_CANDIDATES) {
         return _decide(DECISIONS.FORCE_ASK, REASON_CODES.MALFORMED_SAFETY_INPUT);
       }
       for (const root of roots) {
         for (const form of forms) {
-          const joined = canonicalizeCandidate(`${root.osTarget}/${form}`, workspaceBase);
+          const joined = canonicalizeCandidate(`${root.osTarget}/${form}`, workspaceBase, budget);
           if (!joined) {
             return _decide(DECISIONS.FORCE_ASK, REASON_CODES.UNRESOLVABLE_PATH_REVIEW_REQUIRED);
           }
@@ -953,13 +1150,21 @@ function _screenReadOnlyPaths(toolName, args, sessionPaths, worktreeRoots = [], 
     }
   }
 
-  const normRoots = worktreeRoots.map((r) => r.normalized).filter(_isManagedWorktreeRoot);
-  const resolvedRoots = worktreeRoots.map((r) => r.resolved).filter(_isManagedWorktreeRoot);
-
-  return _screenCandidates(candidates, sessionPaths, normRoots, resolvedRoots);
+  const verdict = _screenCandidates(candidates, sessionPaths, worktreeRoots);
+  if (verdict) return verdict;
+  if (needsGlobReview) {
+    return _decide(DECISIONS.FORCE_ASK, REASON_CODES.UNRESOLVABLE_PATH_REVIEW_REQUIRED);
+  }
+  return null;
 }
 
-function _screenCommand(args, sessionPaths, worktreeRoots = [], workspaceBase = { kind: "none" }) {
+function _screenCommand(
+  args,
+  sessionPaths,
+  worktreeRoots = [],
+  workspaceBase = { kind: "none" },
+  budget = null,
+) {
   const commandLines = _readArgumentValues(args, "CommandLine");
   if (
     commandLines.length === 0 ||
@@ -968,12 +1173,27 @@ function _screenCommand(args, sessionPaths, worktreeRoots = [], workspaceBase = 
     return _decide(DECISIONS.FORCE_ASK, REASON_CODES.MALFORMED_SAFETY_INPUT);
   }
 
+  // Screen command deny rules lexically BEFORE paying any filesystem lookup for `Cwd` or
+  // `worktreeRoots`, so padded `Cwd` arrays cannot stall a denied command past the hook timeout.
+  let hasEncodedPowerShell = false;
+  for (const commandLine of commandLines) {
+    if (ENCODED_POWERSHELL.test(commandLine)) {
+      hasEncodedPowerShell = true;
+    }
+    const deobf = deobfuscateCommand(commandLine);
+    const slashStripped = deobf.replace(/(?<=[a-zA-Z])\\(?=[a-zA-Z])/g, "");
+    const forms = slashStripped === deobf ? [commandLine, deobf] : [commandLine, deobf, slashStripped];
+    for (const form of forms) {
+      for (const rule of DENY_COMMAND_RULES) {
+        if (rule.re.test(form)) return _decide(DECISIONS.DENY, rule.code);
+      }
+    }
+  }
+
   const cwds = _readArgumentValues(args, "Cwd");
   if (cwds.length > MAX_READ_CANDIDATES) {
     return _decide(DECISIONS.FORCE_ASK, REASON_CODES.MALFORMED_SAFETY_INPUT);
   }
-  const normRoots = worktreeRoots.map((r) => r.normalized).filter(_isManagedWorktreeRoot);
-  const resolvedRoots = worktreeRoots.map((r) => r.resolved).filter(_isManagedWorktreeRoot);
   let unresolvableCwd = false;
 
   const cwdCandidates = [];
@@ -981,7 +1201,7 @@ function _screenCommand(args, sessionPaths, worktreeRoots = [], workspaceBase = 
     if (typeof cwd !== "string" || cwd.length > MAX_PATH_STRING_LENGTH) {
       return _decide(DECISIONS.FORCE_ASK, REASON_CODES.MALFORMED_SAFETY_INPUT);
     }
-    const candidate = canonicalizeCandidate(cwd, workspaceBase);
+    const candidate = canonicalizeCandidate(cwd, workspaceBase, budget);
     if (!candidate) {
       unresolvableCwd = true;
       continue;
@@ -989,20 +1209,13 @@ function _screenCommand(args, sessionPaths, worktreeRoots = [], workspaceBase = 
     cwdCandidates.push(candidate);
   }
   if (cwdCandidates.length > 0) {
-    const verdict = _screenCandidates(cwdCandidates, sessionPaths, normRoots, resolvedRoots);
+    const verdict = _screenCandidates(cwdCandidates, sessionPaths, worktreeRoots);
     if (verdict?.decision === DECISIONS.DENY) return verdict;
     if (verdict) unresolvableCwd = true;
   }
 
-  for (const commandLine of commandLines) {
-    if (ENCODED_POWERSHELL.test(commandLine)) {
-      return _decide(DECISIONS.FORCE_ASK, REASON_CODES.MALFORMED_SAFETY_INPUT);
-    }
-    for (const form of [commandLine, deobfuscateCommand(commandLine)]) {
-      for (const rule of DENY_COMMAND_RULES) {
-        if (rule.re.test(form)) return _decide(DECISIONS.DENY, rule.code);
-      }
-    }
+  if (hasEncodedPowerShell) {
+    return _decide(DECISIONS.FORCE_ASK, REASON_CODES.MALFORMED_SAFETY_INPUT);
   }
 
   if (unresolvableCwd) {
@@ -1040,7 +1253,6 @@ export function evaluateToolCall(payload) {
   if (!call) return _decide(DECISIONS.FORCE_ASK, REASON_CODES.MALFORMED_SAFETY_INPUT);
 
   const { name, args } = call;
-  const sessionPaths = _sessionPathsFrom(payload);
 
   if (DENIED_TOOLS.includes(name)) {
     return _decide(DECISIONS.DENY, REASON_CODES.SUBAGENT_DEFINITION_DENIED);
@@ -1054,14 +1266,18 @@ export function evaluateToolCall(payload) {
     return _decide(DECISIONS.FORCE_ASK, REASON_CODES.MALFORMED_SAFETY_INPUT);
   }
 
+  const budget = _createFsBudget();
+  const sessionPaths = _sessionPathsFrom(payload, budget);
+
   if (READ_ONLY_PATH_TOOLS.includes(name)) {
     return (
       _screenReadOnlyPaths(
         name,
         args,
         sessionPaths,
-        _worktreeRootsFrom(payload),
+        _worktreeRootsFrom(payload, budget),
         _workspaceBaseFrom(payload),
+        budget,
       ) ?? _decide(DECISIONS.ALLOW, REASON_CODES.READ_ONLY_TOOL_ALLOWED)
     );
   }
@@ -1072,7 +1288,13 @@ export function evaluateToolCall(payload) {
     return _decide(DECISIONS.FORCE_ASK, REASON_CODES.EXTERNAL_ACCESS_REVIEW_REQUIRED);
   }
   if (name === "run_command") {
-    return _screenCommand(args, sessionPaths, _worktreeRootsFrom(payload), _workspaceBaseFrom(payload));
+    return _screenCommand(
+      args,
+      sessionPaths,
+      _worktreeRootsFrom(payload, budget),
+      _workspaceBaseFrom(payload),
+      budget,
+    );
   }
   if (name === "invoke_subagent") {
     return _screenSubagentInvocation(args);
@@ -1090,9 +1312,9 @@ const STDIN_TIMEOUT_MS = 1000;
 /**
  * Reads stdin, but never waits forever for EOF. A runtime that writes the payload and holds
  * the pipe open would otherwise hang this handler indefinitely — no decision, no exit — and
- * leave the configured hook timeout to _decide what happens to the tool call. Since those
- * timeout semantics are undocumented and may fail open, a slow pipe must never be able to
- * stall a `deny`. Mirrors `.claude/hooks/stop-review-gate.mjs`.
+ * leave the configured hook timeout to decide what happens to the tool call (which fails open
+ * on Antigravity CLI 1.5.25+), so a slow pipe must never be able to stall a `deny`. Mirrors
+ * `.claude/hooks/stop-review-gate.mjs`.
  */
 async function _readStdin(timeoutMs = STDIN_TIMEOUT_MS, maxBytes = MAX_STDIN_BYTES) {
   const chunks = [];
@@ -1162,7 +1384,25 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function _isDirectExecution() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    const entryReal = realpathSync(process.argv[1]);
+    const selfReal = realpathSync(selfPath);
+    return process.platform === "win32"
+      ? entryReal.toLowerCase() === selfReal.toLowerCase()
+      : entryReal === selfReal;
+  } catch {
+    const entryResolved = path.resolve(process.argv[1]);
+    const selfResolved = path.resolve(selfPath);
+    return process.platform === "win32"
+      ? entryResolved.toLowerCase() === selfResolved.toLowerCase()
+      : entryResolved === selfResolved;
+  }
+}
+
+if (_isDirectExecution()) {
   // A thrown error must not print a stack trace: it can carry `transcriptPath` or
   // `artifactDirectoryPath`. Deny with a fixed code and exit quietly.
   const denyOnError = () => _emitAndExit(_decide(DECISIONS.DENY, REASON_CODES.HANDLER_ERROR_DENIED));

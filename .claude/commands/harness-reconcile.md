@@ -24,9 +24,9 @@ do not reorder the plan, and do not skip an item because it looks unimportant.
 2. Work `items` in the exact order returned. For **each** item, in turn:
 
    a. If `liveUnreadable` is `true`, do **not** treat the file as missing or overwrite it: report the unreadable/unsafe live file and ask the human how to proceed.
-   b. Read the live file and its `sidecar`.
-   c. Report **both** additions (`missingSections` / `missingKeys`) **and** differences in existing content (`changedSections`, `changedKeys`, `preambleChanged`, or `jsonParseError`) — never skip diffing existing sections just because `missingSections` or `missingKeys` is non-empty. If all change lists are empty and `identical` is `false`, diff the two and report local-only differences.
-   d. If `liveMissing` is `true`, do **not** merge: report that the live file is gone and ask the human whether to restore it from the sidecar.
+   b. If `liveMissing` is `true`, do **not** merge: read the `sidecar`, report that the live file is gone, and ask the human whether to restore it from the sidecar.
+   c. Read the live file and its `sidecar`. (If an earlier sidecar for the same live file already had edits applied in this session, re-read the updated live file or re-run `node .ai/scripts/reconcile-state.mjs --json` before evaluating the next sidecar so already-merged sections or keys are not proposed again.)
+   d. Report **both** additions (`missingSections` / `missingKeys`) **and** differences in existing content (`changedSections`, `changedKeys`, `preambleChanged`, or `jsonParseError`) — never skip diffing existing sections just because `missingSections` or `missingKeys` is non-empty. If all change lists are empty and `identical` is `false`, diff the two and report local-only differences.
    e. Propose additions as concrete inserts that leave existing content untouched, and separately show any diffs in `changedSections`, `changedKeys`, or `preambleChanged`. **Never silently overwrite or delete existing content** — require explicit confirmation for additions and separate explicit confirmation before amending any existing section/key or retaining the local version as-is.
    f. Apply only the confirmed edits.
    g. Ask whether to delete the sidecar only after both additions and existing-content differences have been reviewed. Delete it only on an explicit `yes`. If they decline, leave it: the detector will keep reporting it, which is the intended behaviour.

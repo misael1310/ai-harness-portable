@@ -25,9 +25,9 @@ reorder the plan, and do not skip items.
 
 2. For each entry in `items`, in the returned order:
    - If `liveUnreadable` is `true`, do not treat it as missing or overwrite — report the unreadable/unsafe live file and pause.
-   - Read the live file and its `sidecar`.
+   - If `liveMissing` is `true`, do not merge — read the `sidecar`, report that the live file is gone, and ask whether to restore it from the sidecar.
+   - Read the live file and its `sidecar`. (If an earlier sidecar for the same live file already had edits applied in this session, re-read the updated live file or re-run `node .ai/scripts/reconcile-state.mjs --json` before evaluating the next sidecar so already-merged sections or keys are not proposed again.)
    - Report **both** additions (`missingSections` / `missingKeys`) **and** differences in existing content (`changedSections`, `changedKeys`, `preambleChanged`, or `jsonParseError`) — never skip diffing existing sections because `missingSections` or `missingKeys` is non-empty. If all change lists are empty and `identical` is `false`, diff and report local-only differences.
-   - If `liveMissing` is `true`, do not merge — ask whether to restore from the sidecar.
    - Propose additions as concrete inserts leaving existing content untouched, and separately show any diffs in `changedSections`, `changedKeys`, or `preambleChanged`. Never silently overwrite or delete existing content; wait for explicit human confirmation before editing.
    - Ask before deleting the sidecar only after both additions and existing-content differences are reviewed; delete only on an explicit `yes`.
 

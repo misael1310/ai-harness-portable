@@ -28,4 +28,4 @@ Periodic maintenance review to detect policy drift, contradictions, and gaps bef
 
 4. **Remediation**:
    - Do NOT edit files automatically. Present findings and ask the human which to apply.
-   - After confirmed fixes, update `.ai/.harness-state.json` (`last_review_iso` and reset rotation counter).
+   - After the review completes (whether clean or after confirmed fixes), ask the human to confirm updating `.ai/.harness-state.json` (`last_review_iso` and reset `rotation_count_since_last_review` to `0`).

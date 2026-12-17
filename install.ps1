@@ -72,36 +72,61 @@ if ($Force)  { Write-Warn "Mode: --Force (existing files will be overwritten)" }
 # Timestamp for this run, used to name any .incoming-<ts> sidecar written below.
 $runTs = Get-Date -Format "yyyyMMdd-HHmmss"
 
-# Reserves a sidecar name that cannot overwrite an earlier one, and RETURNS IT ALREADY CREATED.
-# The timestamp has one-second granularity and is evaluated once per run, so two installs in the
-# same second (a CI retry, a double-Enter) both resolved to the same name and the second silently
-# replaced a delivery nobody had merged yet.
-#
-# The reservation is an exclusive New-Item (which fails when the path exists, because -Force is
-# deliberately NOT passed), not a Test-Path followed by a copy. Test-then-write is a TOCTOU race:
-# two concurrent installs into one destination can both observe "absent" and both write the same
-# name. Note that Copy-Item overwrites an ordinary file with or without -Force -- -Force governs
-# read-only and hidden destinations -- so dropping that flag alone would NOT have made the copy
-# safe. The exclusive create is what makes the name ours.
-#
-# The `-N` disambiguator deliberately stays inside the suffix grammar
-# .ai/scripts/reconcile-state.mjs parses -- adding sub-second or PID entropy instead would
-# produce a name the detector no longer recognizes, hiding the sidecar completely.
-function Get-SidecarPath {
-  param([Parameter(Mandatory)][string]$BasePath)
-  $n = 2
-  $candidate = "$BasePath.incoming-$runTs"
-  while ($true) {
-    try {
-      New-Item -ItemType File -Path $candidate -ErrorAction Stop | Out-Null
-      return $candidate
-    } catch {
-      $candidate = "$BasePath.incoming-$runTs-$n"
-      $n += 1
-      if ($n -gt 1000) {
-        Write-Err "Could not reserve a sidecar name for $BasePath after 1000 attempts."
-        exit 1
+function Test-HasIdenticalSidecar {
+  param(
+    [Parameter(Mandatory)][string]$SourceFile,
+    [Parameter(Mandatory)][string]$DestinationFile
+  )
+  $dir = Split-Path -Parent $DestinationFile
+  $leaf = Split-Path -Leaf $DestinationFile
+  if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return $false }
+  $pattern = '^' + [regex]::Escape($leaf) + '\.incoming-\d{8}-\d{6}(?:-\d+)?$'
+  $srcHash = (Get-FileHash -LiteralPath $SourceFile -Algorithm SHA256).Hash
+  foreach ($item in Get-ChildItem -LiteralPath $dir -File -Force) {
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+    if ($item.Name -notmatch $pattern) { continue }
+    $candHash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
+    if ($candHash -eq $srcHash) { return $true }
+  }
+  return $false
+}
+
+# Writes a sidecar only when no identical sidecar already exists for DestinationFile, staging
+# into a temp file first and publishing atomically via [System.IO.File]::Move so an interrupted
+# copy can never leave a truncated `.incoming-*` sidecar behind.
+function Save-SidecarIfNeeded {
+  param(
+    [Parameter(Mandatory)][string]$SourceFile,
+    [Parameter(Mandatory)][string]$DestinationFile
+  )
+  if (Test-HasIdenticalSidecar -SourceFile $SourceFile -DestinationFile $DestinationFile) {
+    return
+  }
+  $dir = Split-Path -Parent $DestinationFile
+  $tmp = Join-Path -Path $dir -ChildPath (".tmp-sidecar-" + [System.Guid]::NewGuid().ToString("N"))
+  try {
+    Copy-Item -LiteralPath $SourceFile -Destination $tmp -Force
+    $n = 2
+    $candidate = "$DestinationFile.incoming-$runTs"
+    while ($true) {
+      try {
+        [System.IO.File]::Move($tmp, $candidate)
+        return
+      } catch [System.IO.IOException] {
+        if (-not ([System.IO.File]::Exists($candidate) -or [System.IO.Directory]::Exists($candidate))) {
+          throw
+        }
+        $candidate = "$DestinationFile.incoming-$runTs-$n"
+        $n += 1
+        if ($n -gt 1000) {
+          Write-Err "Could not reserve a sidecar name for $DestinationFile after 1000 attempts."
+          exit 1
+        }
       }
+    }
+  } finally {
+    if (Test-Path -LiteralPath $tmp) {
+      Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     }
   }
 }
@@ -187,11 +212,19 @@ $excludedDir = "node_modules"
 # segment equal to the excluded name counts.
 function Get-PayloadFile {
   param([Parameter(Mandatory)][string]$Root)
-  $prefix = $Root.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
-  Get-ChildItem -LiteralPath $Root -Recurse -File -Force | Where-Object {
-    $rel = $_.FullName.Substring($prefix.Length)
-    $segments = $rel.Split([char[]]@('\', '/'))
-    -not ($segments -contains $excludedDir)
+  $queue = New-Object System.Collections.Generic.Queue[string]
+  $queue.Enqueue($Root)
+  while ($queue.Count -gt 0) {
+    $current = $queue.Dequeue()
+    foreach ($item in Get-ChildItem -LiteralPath $current -Force) {
+      if ($item.PSIsContainer) {
+        if ($item.Name -ne $excludedDir) {
+          $queue.Enqueue($item.FullName)
+        }
+      } else {
+        $item
+      }
+    }
   }
 }
 
@@ -296,41 +329,6 @@ if ($preserved.Count -gt 0) {
   Write-Info "The incoming scaffold for each is written beside it as <name>.incoming-$runTs to merge by hand."
 }
 
-if ($collisions.Count -gt 0) {
-  Write-Warn "Collisions detected ($($collisions.Count) file(s) already exist at destination):"
-  foreach ($c in $collisions) { Write-Host "  - $c" }
-  if (-not $Force) {
-    Write-Err "Refusing to overwrite. Re-run with -Force to overwrite, or move/remove the colliding files."
-    exit 1
-  }
-  if (-not $Yes) {
-    $reply = Read-Host "Type 'overwrite' to confirm overwriting the $($collisions.Count) file(s) above"
-    if ($reply -ne 'overwrite') {
-      Write-Err "Aborted by user."
-      exit 1
-    }
-  }
-}
-
-# Reports whether any named hook group in a hooks.json is active.
-# Returns exactly one of: enabled | disabled | unknown.
-#
-# Two rules make this safe, and both are easy to get backwards:
-#
-# 1. `enabled` DEFAULTS TO TRUE. A group counts as disabled only when it carries the literal
-#    boolean false. A missing key, a string "true", a differently-cased key, or any other
-#    value all mean active -- asking "is anything explicitly true?" would report a
-#    default-on config as safe to overwrite.
-# 2. The JSON is parsed, not text-searched. A substring search over the raw bytes was defeated
-#    three separate ways in testing, including a JSON-legal escape of the key name. Anything
-#    this function cannot read or parse is 'unknown', never 'disabled'.
-# True only for a value that came from a JSON object, not a scalar or an array.
-#
-# The type test is deliberately spelled out in full. `[PSCustomObject]` is an ALIAS for
-# `[PSObject]`, the wrapper -- so `$anything -is [PSCustomObject]` is True for every value,
-# including [bool] and [string], and using it as a shape guard classifies a bare `true` as a
-# well-formed config. The unwrapped base of a real JSON object is the distinct type
-# System.Management.Automation.PSCustomObject, which is what this actually checks.
 function Test-IsJsonObject {
   param($Value)
   if ($null -eq $Value) { return $false }
@@ -344,23 +342,20 @@ function Get-HooksGroupState {
   try {
     $raw = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
   } catch {
-    # Distinguished from 'unknown-shape' so the refusal below can name its cause instead of
-    # leaving the user guessing, matching the variants install.sh already reports.
     return 'unknown-unreadable'
   }
+  # Reject non-object JSON roots before ConvertFrom-Json so PowerShell 7 cannot unwrap a
+  # 1-element JSON array like `[{"enabled":false}]` into a bare object.
+  $trimmed = $raw.TrimStart([char]0xFEFF).Trim()
+  if (-not $trimmed.StartsWith('{')) { return 'unknown-shape' }
   try {
     $parsed = $raw | ConvertFrom-Json -ErrorAction Stop
   } catch {
     return 'unknown-shape'
   }
-  # Type tests go through PSObject.BaseObject on purpose. `-is [PSCustomObject]` answers True
-  # for EVERY value in PowerShell, including [bool] and [string], because PSObject wraps them
-  # all -- using it as a shape guard silently classifies a bare `true` as a well-formed config.
   if ($null -eq $parsed -or -not (Test-IsJsonObject -Value $parsed)) { return 'unknown-shape' }
 
   foreach ($group in $parsed.PSObject.Properties.Value) {
-    # A group that is not itself an object cannot be shown to be disabled, so it counts as
-    # active. Skipping it would report a hand-edited file as safe to replace.
     if (-not (Test-IsJsonObject -Value $group)) { return 'enabled' }
     $enabledProp = $group.PSObject.Properties |
       Where-Object { [string]::Equals($_.Name, 'enabled', [System.StringComparison]::Ordinal) } |
@@ -372,21 +367,21 @@ function Get-HooksGroupState {
   return 'disabled'
 }
 
-# Active-protection guard. The shipped .agents/hooks.json disables every hook group, so a
-# reinstall over a destination that has enabled one would silently switch that protection off.
-# 'unknown' is treated exactly like 'enabled': a file we cannot read is not evidence that
-# nothing is protected. -Force and -Yes deliberately do NOT satisfy this confirmation, and
-# neither does piping the phrase in -- turning off a consumer's active safety hooks should
-# never happen unattended.
+# Active-protection guard. Evaluated before the collision exit so -DryRun without -Force still
+# reports active hooks at the destination.
 $destHooks = Join-Path -Path $target -ChildPath ".agents/hooks.json"
 $destHooksState = 'disabled'
-if (Test-Path -LiteralPath $destHooks -PathType Leaf) {
-  $destHooksState = Get-HooksGroupState -Path $destHooks
+if (Test-Path -LiteralPath $destHooks) {
+  if (Test-Path -LiteralPath $destHooks -PathType Leaf) {
+    $destHooksState = Get-HooksGroupState -Path $destHooks
+  } else {
+    $destHooksState = 'unknown-unreadable'
+  }
 }
 
 $stateReason = switch ($destHooksState) {
   'enabled'            { "it has at least one active hook group" }
-  'unknown-unreadable' { "it could not be read" }
+  'unknown-unreadable' { "it could not be read as a regular file" }
   'unknown-shape'      { "it is not valid JSON, or its top level is not an object" }
   default              { "its contents could not be verified" }
 }
@@ -394,6 +389,22 @@ $stateReason = switch ($destHooksState) {
 if ($DryRun -and $destHooksState -ne 'disabled') {
   Write-Warn "Note: the destination .agents/hooks.json is not verifiably disabled - $stateReason."
   Write-Warn "A real run would stop and require an interactive confirmation before overwriting it."
+}
+
+if ($collisions.Count -gt 0) {
+  Write-Warn "Collisions detected ($($collisions.Count) file(s) already exist at destination):"
+  foreach ($c in $collisions) { Write-Host "  - $c" }
+  if (-not $Force) {
+    Write-Err "Refusing to overwrite. Re-run with -Force to overwrite, or move/remove the colliding files."
+    exit 1
+  }
+  if (-not $Yes -and -not $DryRun) {
+    $reply = Read-Host "Type 'overwrite' to confirm overwriting the $($collisions.Count) file(s) above"
+    if ($reply -ne 'overwrite') {
+      Write-Err "Aborted by user."
+      exit 1
+    }
+  }
 }
 
 if ((-not $DryRun) -and $destHooksState -ne 'disabled') {
@@ -417,6 +428,7 @@ if ($DryRun) {
 
 # Phase 2 -- copy.
 $copied = 0
+$actualPreserved = 0
 foreach ($entry in $entries) {
   $sourcePath = Join-Path -Path $source -ChildPath $entry
   $targetPath = Join-Path -Path $target -ChildPath $entry
@@ -436,7 +448,8 @@ foreach ($entry in $entries) {
         New-Item -ItemType Directory -Path $destDir -Force | Out-Null
       }
       if (Test-ShouldPreserve -SourceFile $file.FullName -DestinationFile $destFile -RelativePath (Join-Path $entry $rel)) {
-        Copy-Item -LiteralPath $file.FullName -Destination (Get-SidecarPath -BasePath $destFile) -Force
+        Save-SidecarIfNeeded -SourceFile $file.FullName -DestinationFile $destFile
+        $actualPreserved += 1
         continue
       }
       Copy-Item -LiteralPath $file.FullName -Destination $destFile -Force
@@ -446,7 +459,8 @@ foreach ($entry in $entries) {
     # No current $stateFiles entry is a top-level file, so this guard never fires today. It is
     # here so that adding one later cannot silently bypass the preservation rule.
     if (Test-ShouldPreserve -SourceFile $sourcePath -DestinationFile $targetPath -RelativePath $entry) {
-      Copy-Item -LiteralPath $sourcePath -Destination (Get-SidecarPath -BasePath $targetPath) -Force
+      Save-SidecarIfNeeded -SourceFile $sourcePath -DestinationFile $targetPath
+      $actualPreserved += 1
     } else {
       Copy-Item -LiteralPath $sourcePath -Destination $targetPath -Force
       $copied += 1
@@ -455,8 +469,8 @@ foreach ($entry in $entries) {
 }
 
 Write-Info "Installed $copied file(s)."
-if ($preserved.Count -gt 0) {
-  Write-Info "Preserved $($preserved.Count) file(s) holding your content; their incoming scaffolds are beside them as *.incoming-$runTs."
+if ($actualPreserved -gt 0) {
+  Write-Info "Preserved $actualPreserved file(s) holding your content; their incoming scaffolds are beside them as *.incoming-$runTs (skipped if an identical sidecar already existed)."
   Write-Info "Action required: run 'node .ai/scripts/reconcile-state.mjs' in the destination to list what"
   Write-Info "                 the incoming scaffolds add, then /harness-reconcile to merge them."
 }

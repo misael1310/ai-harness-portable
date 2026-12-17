@@ -1,9 +1,9 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DECISIONS,
@@ -45,7 +45,7 @@ function _runHookHoldingStdinOpen(input, timeoutMs = 6000) {
       child.kill();
       reject(new Error("handler never self-bounded: stdin held open past its watchdog"));
     }, timeoutMs);
-    child.on("exit", () => {
+    child.on("close", () => {
       clearTimeout(timer);
       resolve(stdout);
     });
@@ -57,9 +57,23 @@ function _runHookHoldingStdinOpen(input, timeoutMs = 6000) {
   });
 }
 
+const TEMP_WORKSPACE_ROOT = mkdtempSync(join(tmpdir(), "agy-pts-ws-"));
+mkdirSync(join(TEMP_WORKSPACE_ROOT, "src"), { recursive: true });
+mkdirSync(join(TEMP_WORKSPACE_ROOT, "repo"), { recursive: true });
+mkdirSync(join(TEMP_WORKSPACE_ROOT, "sessions", "abc", "artifacts"), { recursive: true });
+mkdirSync(join(TEMP_WORKSPACE_ROOT, "sessions", "abc", "artifacts2"), { recursive: true });
+mkdirSync(join(TEMP_WORKSPACE_ROOT, ".gemini", "antigravity", "worktrees", "my-app", "feat-1", "src"), {
+  recursive: true,
+});
+mkdirSync(join(TEMP_WORKSPACE_ROOT, ".gemini", "antigravity", "brain", "conv-1"), { recursive: true });
+
+after(() => {
+  rmSync(TEMP_WORKSPACE_ROOT, { recursive: true, force: true });
+});
+
 const _call = (name, args = {}, extra = {}) => ({ toolCall: { name, args }, ...extra });
 const FIXED_CODES = new Set(Object.values(REASON_CODES));
-const DEFAULT_WORKSPACE = { workspacePaths: ["C:/project"] };
+const DEFAULT_WORKSPACE = { workspacePaths: [TEMP_WORKSPACE_ROOT] };
 
 describe("disposition table - completeness", () => {
   it("assigns every documented tool name exactly one class", () => {
@@ -265,7 +279,12 @@ describe("read-only tools - secret path denial", () => {
     });
   }
 
-  const allowed = ["src/index.ts", "README.md", ".ai/CONVENTIONS.md", "C:\\project\\src\\app.tsx"];
+  const allowed = [
+    "src/index.ts",
+    "README.md",
+    ".ai/CONVENTIONS.md",
+    join(TEMP_WORKSPACE_ROOT, "src", "app.tsx"),
+  ];
   for (const AbsolutePath of allowed) {
     it(`allows view_file on ${AbsolutePath}`, () => {
       assert.equal(
@@ -634,7 +653,9 @@ describe("regression: secret keywords in an intermediate path segment", () => {
   });
 
   it("leaves an unrelated source path allowed", () => {
-    const res = evaluateToolCall(_call("view_file", { AbsolutePath: "/proj/src/index.ts" }));
+    const res = evaluateToolCall(
+      _call("view_file", { AbsolutePath: join(TEMP_WORKSPACE_ROOT, "src", "index.ts") }),
+    );
     assert.equal(res.decision, DECISIONS.ALLOW);
   });
 });
@@ -779,9 +800,15 @@ describe("regression: boundaries a one-line mutation would otherwise survive", (
   });
 
   it("does not treat a prefix-sharing sibling as being under a session path", () => {
-    const session = { artifactDirectoryPath: "C:/sessions/abc/artifacts" };
+    const session = {
+      artifactDirectoryPath: join(TEMP_WORKSPACE_ROOT, "sessions", "abc", "artifacts"),
+    };
     const res = evaluateToolCall(
-      _call("view_file", { AbsolutePath: "C:/sessions/abc/artifacts2/notes.md" }, session),
+      _call(
+        "view_file",
+        { AbsolutePath: join(TEMP_WORKSPACE_ROOT, "sessions", "abc", "artifacts2", "notes.md") },
+        session,
+      ),
     );
     assert.equal(res.decision, DECISIONS.ALLOW);
   });
@@ -920,10 +947,24 @@ describe("v2.36.0 / CLI 1.5.19 measured tool contracts", () => {
 });
 
 describe("regression: Antigravity managed worktree paths under .gemini/antigravity/worktrees", () => {
-  const worktreeRoot = "C:/Users/u/.gemini/antigravity/worktrees/my-app/feat-1";
+  const worktreeRoot = join(
+    TEMP_WORKSPACE_ROOT,
+    ".gemini",
+    "antigravity",
+    "worktrees",
+    "my-app",
+    "feat-1",
+  ).replace(/\\/g, "/");
   const extra = {
     workspacePaths: [worktreeRoot],
-    transcriptPath: "C:/Users/u/.gemini/antigravity/brain/conv-1/transcript.jsonl",
+    transcriptPath: join(
+      TEMP_WORKSPACE_ROOT,
+      ".gemini",
+      "antigravity",
+      "brain",
+      "conv-1",
+      "transcript.jsonl",
+    ).replace(/\\/g, "/"),
   };
 
   it("allows ordinary files, worktree root list_dir, and filtered grep inside active managed worktree", () => {
@@ -931,10 +972,13 @@ describe("regression: Antigravity managed worktree paths under .gemini/antigravi
       evaluateToolCall(_call("read_file", { Path: `${worktreeRoot}/.agents/hooks.json` }, extra)).decision,
       DECISIONS.ALLOW,
     );
-    assert.equal(
-      evaluateToolCall(_call("read_file", { Path: "c:\\Users\\u\\.gemini\\antigravity\\worktrees\\my-app\\feat-1\\src\\index.ts" }, extra)).decision,
-      DECISIONS.ALLOW,
-    );
+    if (process.platform === "win32") {
+      const winLower = worktreeRoot.replace(/^[A-Z]:/, (m) => m.toLowerCase()).replace(/\//g, "\\");
+      assert.equal(
+        evaluateToolCall(_call("read_file", { Path: `${winLower}\\src\\index.ts` }, extra)).decision,
+        DECISIONS.ALLOW,
+      );
+    }
     assert.equal(
       evaluateToolCall(_call("list_dir", { DirectoryPath: worktreeRoot }, extra)).decision,
       DECISIONS.ALLOW,
@@ -1040,9 +1084,10 @@ describe("regression: Antigravity managed worktree paths under .gemini/antigravi
       assert.equal(resWt.decision, DECISIONS.DENY, `worktree Includes=${wtInc}`);
       assert.equal(resWt.reason, expectedReason, `worktree Includes=${wtInc}`);
 
+      const stdRepo = join(TEMP_WORKSPACE_ROOT, "repo").replace(/\\/g, "/");
       const resStd = evaluateToolCall(
-        _call("grep_search", { SearchPath: "C:/Users/u/repo", Includes: [stdInc] }, {
-          workspacePaths: ["C:/Users/u/repo"],
+        _call("grep_search", { SearchPath: stdRepo, Includes: [stdInc] }, {
+          workspacePaths: [stdRepo],
           transcriptPath: extra.transcriptPath,
         }),
       );
@@ -1093,7 +1138,7 @@ describe("regression: Antigravity managed worktree paths under .gemini/antigravi
       DECISIONS.DENY,
     );
     assert.equal(
-      evaluateToolCall(_call("read_file", { Path: "C:/Users/u/repo/ok.txt" }, uncExtra)).decision,
+      evaluateToolCall(_call("read_file", { Path: join(TEMP_WORKSPACE_ROOT, "repo", "ok.txt") }, uncExtra)).decision,
       DECISIONS.ALLOW,
     );
     const elapsedMs = performance.now() - t0;
@@ -1309,19 +1354,248 @@ describe("regression: AGY-13 candidate, string, and stdin size bounds", () => {
 
   it("force-asks stdin payloads exceeding MAX_STDIN_BYTES", async () => {
     const oversized = JSON.stringify({
-      toolCall: { name: "read_file", args: { Path: "a".repeat(1200000) } },
+      toolCall: { name: "list_permissions", args: { Note: "a".repeat(1200000) } },
     });
-    const stdout = await new Promise((resolve, reject) => {
+    const stdout = await new Promise((resolvePromise, reject) => {
       const child = spawn(process.execPath, [HOOK_PATH], { stdio: ["pipe", "pipe", "pipe"] });
       let out = "";
       child.stdout.on("data", (c) => (out += c));
       child.stdin.on("error", () => {});
       child.on("error", reject);
-      child.on("exit", () => resolve(out));
+      child.on("close", () => resolvePromise(out));
       child.stdin.end(oversized);
     });
     const res = JSON.parse(stdout);
     assert.equal(res.decision, DECISIONS.FORCE_ASK);
     assert.equal(res.reason, REASON_CODES.MALFORMED_SAFETY_INPUT);
+  });
+});
+
+describe("regression: code-review adjudication fixes", () => {
+  it("R1-01: runs normally when invoked through a directory junction or symlink", (t) => {
+    const linkParent = mkdtempSync(join(tmpdir(), "agy-r101-"));
+    t.after(() => rmSync(linkParent, { recursive: true, force: true }));
+    const agentsDir = resolve(dirname(HOOK_PATH), "..");
+    const linkPath = join(linkParent, "agents-link");
+    try {
+      symlinkSync(agentsDir, linkPath, "junction");
+    } catch {
+      return t.skip("junction/symlink creation unavailable");
+    }
+    const stdout = execFileSync(process.execPath, [join(linkPath, "hooks", "pre-tool-safety.mjs")], {
+      input: JSON.stringify(_call("schedule", {})),
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const res = JSON.parse(stdout);
+    assert.equal(res.decision, DECISIONS.DENY);
+    assert.equal(res.reason, REASON_CODES.SUBAGENT_DEFINITION_DENIED);
+  });
+
+  it("R1-03 & INDEP-02: checks command deny rules before Cwd lookups and caps deep path lookups", () => {
+    const longCwd = `C:/${Array.from({ length: 120 }, (_, i) => `seg${i}`).join("/")}`;
+    const paddedCmd = _call("run_command", {
+      CommandLine: "git push --force",
+      Arguments: Array.from({ length: 40 }, () => ({ Cwd: longCwd })),
+    });
+    const t0 = performance.now();
+    const cmdRes = evaluateToolCall(paddedCmd);
+    assert.equal(cmdRes.decision, DECISIONS.DENY);
+    assert.equal(cmdRes.reason, REASON_CODES.GIT_MUTATION_DENIED);
+    assert.ok(performance.now() - t0 < 1000);
+
+    const deepPath = `C:/${Array.from({ length: 1000 }, () => "x").join("/")}`;
+    const deepGrep = _call("grep_search", {
+      SearchPath: deepPath,
+      Includes: Array.from({ length: 60 }, (_, i) => `*.t${i}`),
+    });
+    const t1 = performance.now();
+    const grepRes = evaluateToolCall(deepGrep);
+    assert.equal(grepRes.decision, DECISIONS.FORCE_ASK);
+    assert.equal(grepRes.reason, REASON_CODES.UNRESOLVABLE_PATH_REVIEW_REQUIRED);
+    assert.ok(performance.now() - t1 < 1000);
+
+    const encodedWithSecretCwd = evaluateToolCall(
+      _call("run_command", {
+        CommandLine: "powershell -EncodedCommand ZwBpAHQAIABjAG8AbQBtAGkAdAA=",
+        Cwd: "/home/u/.ssh",
+      }),
+    );
+    assert.equal(encodedWithSecretCwd.decision, DECISIONS.DENY);
+    assert.equal(encodedWithSecretCwd.reason, REASON_CODES.SENSITIVE_PATH_DENIED);
+  });
+
+  it("CR-02: unanchored sibling path cannot downgrade a junctioned secret read or grep", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "agy-cr02-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, ".ssh"), { recursive: true });
+    writeFileSync(join(root, ".ssh", "id_ed25519"), "fixture");
+    const linkPath = join(root, "innocent");
+    try {
+      symlinkSync(join(root, ".ssh"), linkPath, "junction");
+    } catch {
+      return t.skip("junction/symlink creation unavailable");
+    }
+
+    const viewRes = evaluateToolCall(
+      _call("view_file", {
+        AbsolutePath: join(linkPath, "id_ed25519"),
+        Arguments: { AbsolutePath: "relative/ok.txt" },
+      }),
+    );
+    assert.equal(viewRes.decision, DECISIONS.DENY);
+    assert.equal(viewRes.reason, REASON_CODES.SENSITIVE_PATH_DENIED);
+
+    const grepRes = evaluateToolCall(
+      _call("grep_search", {
+        SearchPath: linkPath,
+        Arguments: { SearchPath: "relative/src" },
+      }),
+    );
+    assert.equal(grepRes.decision, DECISIONS.DENY);
+    assert.equal(grepRes.reason, REASON_CODES.SENSITIVE_PATH_DENIED);
+  });
+
+  it("R1-04: reviewer frontmatter sets inheritMcp: false without disabling hook inheritance", () => {
+    const agentsRoot = resolve(dirname(HOOK_PATH), "..", "agents");
+    for (const reviewer of REVIEWER_ALLOWLIST) {
+      const content = readFileSync(join(agentsRoot, reviewer, "agent.md"), "utf8");
+      const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+      assert.ok(fmMatch, `Missing frontmatter for ${reviewer}`);
+      const fm = fmMatch[1];
+      assert.match(fm, /^commandExecutionPolicy:\s*off$/m, reviewer);
+      assert.match(fm, /^inheritMcp:\s*false$/m, reviewer);
+      assert.doesNotMatch(fm, /^(?:mcpServers|hooks|skills|plugins):/m, reviewer);
+      assert.doesNotMatch(fm, /^inheritCustomizations:\s*false$/m, reviewer);
+    }
+  });
+
+  it("R1-05: denies flag-reordered, Windows native, and quoted/backslash-obfuscated destructive commands", () => {
+    const denied = [
+      ["rm -fr build", REASON_CODES.DESTRUCTIVE_FS_DENIED],
+      ["rm -r -f build", REASON_CODES.DESTRUCTIVE_FS_DENIED],
+      ["rm --recursive --force build", REASON_CODES.DESTRUCTIVE_FS_DENIED],
+      ["Remove-Item -Force -Recurse build", REASON_CODES.DESTRUCTIVE_FS_DENIED],
+      ["rmdir /s /q build", REASON_CODES.DESTRUCTIVE_FS_DENIED],
+      ["rd /s /q build", REASON_CODES.DESTRUCTIVE_FS_DENIED],
+      ["del /f /s /q *.*", REASON_CODES.DESTRUCTIVE_FS_DENIED],
+      ["git clean --force -d", REASON_CODES.GIT_MUTATION_DENIED],
+      ['git -c "a=x;y" ' + "com" + "mit -m x", REASON_CODES.GIT_MUTATION_DENIED],
+      ["g\\it " + "com" + "mit -m x", REASON_CODES.GIT_MUTATION_DENIED],
+    ];
+    for (const [CommandLine, reason] of denied) {
+      const res = evaluateToolCall(_call("run_command", { CommandLine }));
+      assert.equal(res.decision, DECISIONS.DENY, CommandLine);
+      assert.equal(res.reason, reason, CommandLine);
+    }
+
+    const safeForms = ["rm file.txt", "rm -f file.txt", "rmdir empty_dir", "del file.txt", "git clean -n", "Remove-Item file.txt"];
+    for (const CommandLine of safeForms) {
+      const res = evaluateToolCall(_call("run_command", { CommandLine }));
+      assert.equal(res.decision, DECISIONS.FORCE_ASK, CommandLine);
+      assert.equal(res.reason, REASON_CODES.COMMAND_REVIEW_REQUIRED, CommandLine);
+    }
+  });
+
+  it("R1-06: screens brace, bracket, and secret-prefix globs while keeping ordinary globs allowed", () => {
+    const deniedGlobs = [
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: ["{.env,x.ts}"] }],
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: ["*.{env,key}"] }],
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: ["*.{pem,key}"] }],
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: [".e[n]v"] }],
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: ["**/.aw[s]/**"] }],
+      ["find_by_name", { SearchDirectory: TEMP_WORKSPACE_ROOT, Pattern: "*.{pem,key}" }],
+      ["find_by_name", { SearchDirectory: TEMP_WORKSPACE_ROOT, Pattern: "{.env,.env.local}" }],
+    ];
+    for (const [tool, args] of deniedGlobs) {
+      const res = evaluateToolCall(_call(tool, args, DEFAULT_WORKSPACE));
+      assert.equal(res.decision, DECISIONS.DENY, JSON.stringify(args));
+      assert.equal(res.reason, REASON_CODES.SENSITIVE_PATH_DENIED, JSON.stringify(args));
+    }
+
+    const askGlobs = [
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: [".e[a-z]v"] }],
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: [".en*"] }],
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: ["id_rs*"] }],
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: ["*.ke?"] }],
+      ["find_by_name", { SearchDirectory: TEMP_WORKSPACE_ROOT, Pattern: ".en*" }],
+    ];
+    for (const [tool, args] of askGlobs) {
+      const res = evaluateToolCall(_call(tool, args, DEFAULT_WORKSPACE));
+      assert.equal(res.decision, DECISIONS.FORCE_ASK, JSON.stringify(args));
+      assert.equal(res.reason, REASON_CODES.UNRESOLVABLE_PATH_REVIEW_REQUIRED, JSON.stringify(args));
+    }
+
+    const allowGlobs = [
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: ["*.{ts,tsx}"] }],
+      ["find_by_name", { SearchDirectory: TEMP_WORKSPACE_ROOT, Pattern: "*.{ts,tsx}" }],
+      ["grep_search", { SearchPath: TEMP_WORKSPACE_ROOT, Includes: ["src/**/*.ts"] }],
+    ];
+    for (const [tool, args] of allowGlobs) {
+      const res = evaluateToolCall(_call(tool, args, DEFAULT_WORKSPACE));
+      assert.equal(res.decision, DECISIONS.ALLOW, JSON.stringify(args));
+    }
+  });
+
+  it("R1-08: resolves session transcript aliases in both directions", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "agy-r108-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const realSession = join(root, "real-session");
+    mkdirSync(realSession, { recursive: true });
+    writeFileSync(join(realSession, "transcript.jsonl"), "{}");
+    const aliasSession = join(root, "alias-session");
+    let linkOk = false;
+    try {
+      symlinkSync(realSession, aliasSession, "junction");
+      linkOk = true;
+    } catch {
+      linkOk = false;
+    }
+    if (linkOk) {
+      const resAliasToReal = evaluateToolCall(
+        _call(
+          "view_file",
+          { AbsolutePath: join(realSession, "transcript.jsonl") },
+          { transcriptPath: join(aliasSession, "transcript.jsonl") },
+        ),
+      );
+      assert.equal(resAliasToReal.decision, DECISIONS.DENY);
+      assert.equal(resAliasToReal.reason, REASON_CODES.SELF_TRANSCRIPT_READ_DENIED);
+
+      const resRealToAlias = evaluateToolCall(
+        _call(
+          "view_file",
+          { AbsolutePath: join(aliasSession, "transcript.jsonl") },
+          { transcriptPath: join(realSession, "transcript.jsonl") },
+        ),
+      );
+      assert.equal(resRealToAlias.decision, DECISIONS.DENY);
+      assert.equal(resRealToAlias.reason, REASON_CODES.SELF_TRANSCRIPT_READ_DENIED);
+    }
+
+    if (process.platform === "win32") {
+      const resolved83 = canonicalizeCandidate("C:/PROGRA~1");
+      if (resolved83.resolved !== resolved83.normalized) {
+        const res1 = evaluateToolCall(
+          _call(
+            "view_file",
+            { AbsolutePath: "C:/Program Files/Git/x.jsonl" },
+            { transcriptPath: "C:/PROGRA~1/Git/x.jsonl" },
+          ),
+        );
+        assert.equal(res1.decision, DECISIONS.DENY);
+        assert.equal(res1.reason, REASON_CODES.SELF_TRANSCRIPT_READ_DENIED);
+
+        const res2 = evaluateToolCall(
+          _call(
+            "view_file",
+            { AbsolutePath: "C:/PROGRA~1/Git/x.jsonl" },
+            { transcriptPath: "C:/Program Files/Git/x.jsonl" },
+          ),
+        );
+        assert.equal(res2.decision, DECISIONS.DENY);
+        assert.equal(res2.reason, REASON_CODES.SELF_TRANSCRIPT_READ_DENIED);
+      }
+    }
   });
 });

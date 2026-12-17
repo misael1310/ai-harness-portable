@@ -144,11 +144,13 @@ async function main() {
     lines.push("  Pending reconciliation: status unavailable. Run node .ai/scripts/reconcile-state.mjs.");
   } else {
     if (reconcile.pending > 0) {
-      const names = reconcile.items.map((i) => i.file).join(", ");
-      lines.push(
-        `  Pending reconciliation: ${reconcile.pending} file(s) kept your content during an upgrade ` +
-          `(${names}). Run /harness-reconcile.`
-      );
+      const uniqueFiles = [...new Set(reconcile.items.map((i) => i.file))];
+      const names = uniqueFiles.join(", ");
+      const summary =
+        reconcile.pending === uniqueFiles.length
+          ? `${uniqueFiles.length} file(s) kept your content during an upgrade (${names}).`
+          : `${reconcile.pending} pending sidecar(s) across ${uniqueFiles.length} file(s) (${names}).`;
+      lines.push(`  Pending reconciliation: ${summary} Run /harness-reconcile.`);
     }
     if (reconcile.status !== "ok" || (reconcile.errors && reconcile.errors.length > 0)) {
       lines.push(

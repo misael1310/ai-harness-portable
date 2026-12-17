@@ -356,8 +356,8 @@ Their entry points must run the same nine-route taxonomy as prose and keep
   (`.ai/extras/agents/<name>-agent.md`), same as every other persona — Cursor
   has no per-persona agent files of its own.
 - Antigravity 2.0 / CLI: `.agents/agents/<name>/agent.md` with `tools: [view_file, grep_search, list_dir, find_by_name]`,
-  `commandExecutionPolicy: off`, `mainAgent: false`, `subagent: true`, and no `mcpServers`, `hooks`,
-  `skills`, or `plugins` frontmatter entries.
+  `commandExecutionPolicy: off`, `inheritMcp: false`, `mainAgent: false`, `subagent: true`, and no `mcpServers`, `hooks`,
+  `skills`, or `plugins` frontmatter entries (leaving `inheritCustomizations` at its default `true` so reviewers continue inheriting workspace hooks).
 
 
 **Rules.**
@@ -426,8 +426,8 @@ execution adapter (Skills in `.agents/skills/<name>/SKILL.md`, read-only reviewe
 - Hook handlers in `.agents/hooks.json` execute with their working directory set to `.agents/`
   (using relative `./hooks/...` commands and `timeout` in seconds), and ship disabled by default
   (`"enabled": false` on every hook group) until runtime validation passes.
-- Read-only reviewer subagents must not declare `mcpServers`, `hooks`, `skills`, or `plugins` in
-  frontmatter (OWASP LLM06:2025, Prevention #1 & #4).
+- Read-only reviewer subagents must set `inheritMcp: false`, must not declare `mcpServers`, `hooks`, `skills`, or `plugins` in
+  frontmatter (OWASP LLM06:2025, Prevention #1 & #4), and must not set `inheritCustomizations: false` (which controls hook inheritance and would drop workspace safety hooks).
 - Precedence note: workspace `.agents/` outranks `~/.gemini/config/`, except in Antigravity CLI
   where skills in `~/.gemini/skills/` and `~/.gemini/antigravity-cli/skills/` outrank workspace
   skills; avoid colliding skill names in those personal folders.
@@ -441,10 +441,15 @@ execution adapter (Skills in `.agents/skills/<name>/SKILL.md`, read-only reviewe
   step, not two: once the prefix is registered, an untracked `.agents/` file is *accounted for*
   by the router and no longer escalates on unknown magnitude, so it reaches the four-reviewer
   harness route instead of the six-reviewer full gate. Register and track together.
-- Hook handlers fail closed. A PreToolUse handler answers `force_ask` on malformed or
-  unclassifiable input and `deny` on its own internal error; it never answers `allow` on an error
-  path. Reasons are fixed codes from a frozen set — a handler never echoes a path, a command, or
-  any other payload text back to the model.
+- Hook handler internal behavior vs host failure semantics: inside the handler, `pre-tool-safety.mjs`
+  answers `force_ask` on malformed or unclassifiable input and `deny` on its own internal error,
+  exiting `0` with fixed reason codes from a frozen set (never `allow`, never echoing a path, a
+  command, or any other payload text back to the model). **Host version boundary:** Antigravity CLI
+  `1.5.19` measured fail-closed on handler timeout, non-zero exit, and invalid JSON, **but from CLI
+  `1.5.25` onward** user and workspace `PreToolUse` hooks **fail open** on execution errors, missing
+  `node`, timeouts, invalid JSON, or unrecognized decisions (an explicit `"deny"` with exit `0` still
+  blocks; Antigravity App failure semantics remain unmeasured). Do not rely on `pre-tool-safety` as a
+  fail-closed boundary on CLI `1.5.25+` without an explicit risk decision.
 - Permission-mode caveat: `force_ask` blocks cached UI "Always Allow" grants in Antigravity App
   `2.36.0` `Request Review` mode, whereas Antigravity CLI `1.5.19` `--mode accept-edits` still
   executed `edit_file` despite `force_ask` while enforcing hard `deny` rules. Do not rely on

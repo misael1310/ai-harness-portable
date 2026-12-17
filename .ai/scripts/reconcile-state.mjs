@@ -22,6 +22,7 @@
  * block a session on a reporting failure, while still surfacing incomplete scans explicitly.
  */
 
+import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,13 +57,14 @@ const ALLOWED_BASE_NAMES = new Set(STATE_FILES.map((p) => p.slice(".ai/".length)
 const SIDECAR_RE = /^(?<base>.+)\.incoming-(?<stamp>\d{8}-\d{6}(?:-\d+)?)$/;
 
 // Markdown ATX headings, levels 2 and 3. Level 1 is the document title and is not a merge unit.
-const HEADING_RE = /^(#{2,3})\s+(.+?)\s*#*\s*$/;
+// Require whitespace before optional closing `#`s so `## C#` and `## C` stay distinct.
+const HEADING_RE = /^(#{2,3})\s+(.+?)(?:\s+#+)?\s*$/;
 
 // A fence opens with 3+ backticks or tildes and closes only with the SAME character, at the
-// same length or longer (CommonMark 4.5). A plain `inFence = !inFence` toggle desynchronizes
-// on a 4-backtick block wrapping a 3-backtick sample -- exactly how this repo documents fenced
-// snippets -- and every heading after it is then read out of a code block.
-const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/;
+// same length or longer, with no trailing non-whitespace text (CommonMark 4.5). A plain
+// `inFence = !inFence` toggle or missing trailing-text check desynchronizes on nested blocks
+// or info-string lines (e.g. ```` ```ts ````) and misreads headings inside code samples.
+const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 
 function _normalizeBodyLines(lines) {
   return lines.join("\n").replace(/\n+$/, "");
@@ -83,14 +85,24 @@ function _sectionsWithBodies(markdown) {
     const f = FENCE_RE.exec(line);
     if (f) {
       const marker = f[1];
+      const rest = f[2];
       if (fence === null) {
-        fence = marker;
-      } else if (marker[0] === fence[0] && marker.length >= fence.length) {
+        if (marker[0] !== "`" || !rest.includes("`")) {
+          fence = marker;
+          if (current) current.lines.push(line);
+          else preambleLines.push(line);
+          continue;
+        }
+      } else if (marker[0] === fence[0] && marker.length >= fence.length && rest.trim() === "") {
         fence = null;
+        if (current) current.lines.push(line);
+        else preambleLines.push(line);
+        continue;
+      } else {
+        if (current) current.lines.push(line);
+        else preambleLines.push(line);
+        continue;
       }
-      if (current) current.lines.push(line);
-      else preambleLines.push(line);
-      continue;
     }
     if (fence === null) {
       const m = HEADING_RE.exec(line);
@@ -306,31 +318,33 @@ export async function buildPlan(repoRoot = REPO_ROOT) {
       jsonParseError: false,
     };
 
-    if (live !== null && !item.identical) {
-      if (baseRel.endsWith(".json")) {
-        const liveObj = _parseJsonObject(live);
-        const incObj = _parseJsonObject(sidecarRead.content);
-        if (!liveObj || !incObj) {
-          item.jsonParseError = true;
-          errors.push({ file: baseRel, code: "INVALID_JSON", message: "Could not parse JSON state file" });
-        } else {
-          const liveKeys = new Set(Object.keys(liveObj));
-          const incKeys = Object.keys(incObj).sort();
-          item.missingKeys = incKeys.filter((k) => !liveKeys.has(k));
-          item.changedKeys = incKeys.filter(
-            (k) => liveKeys.has(k) && _canonicalJson(liveObj[k]) !== _canonicalJson(incObj[k]),
-          );
-        }
-      } else {
-        const liveParsed = _sectionsWithBodies(live);
-        const incParsed = _sectionsWithBodies(sidecarRead.content);
-        item.preambleChanged = liveParsed.preamble !== incParsed.preamble;
-        const liveByKey = new Map(liveParsed.sections.map((s) => [s.key, s]));
-        for (const sec of incParsed.sections) {
-          const existing = liveByKey.get(sec.key);
-          if (!existing) item.missingSections.push(sec.title);
-          else if (existing.body !== sec.body) item.changedSections.push(sec.title);
-        }
+    if (baseRel.endsWith(".json")) {
+      const incObj = _parseJsonObject(sidecarRead.content);
+      const liveObj = live !== null ? _parseJsonObject(live) : null;
+      if (!incObj || (live !== null && !liveObj)) {
+        item.jsonParseError = true;
+        errors.push({
+          file: live !== null && !liveObj ? baseRel : sidecarRel,
+          code: "INVALID_JSON",
+          message: "Could not parse JSON state file",
+        });
+      } else if (live !== null && !item.identical) {
+        const liveKeys = new Set(Object.keys(liveObj));
+        const incKeys = Object.keys(incObj).sort();
+        item.missingKeys = incKeys.filter((k) => !liveKeys.has(k));
+        item.changedKeys = incKeys.filter(
+          (k) => liveKeys.has(k) && _canonicalJson(liveObj[k]) !== _canonicalJson(incObj[k]),
+        );
+      }
+    } else if (live !== null && !item.identical) {
+      const liveParsed = _sectionsWithBodies(live);
+      const incParsed = _sectionsWithBodies(sidecarRead.content);
+      item.preambleChanged = liveParsed.preamble !== incParsed.preamble;
+      const liveByKey = new Map(liveParsed.sections.map((s) => [s.key, s]));
+      for (const sec of incParsed.sections) {
+        const existing = liveByKey.get(sec.key);
+        if (!existing) item.missingSections.push(sec.title);
+        else if (existing.body !== sec.body) item.changedSections.push(sec.title);
       }
     }
     items.push(item);
@@ -365,12 +379,12 @@ function render(plan) {
     lines.push(`${i + 1}. ${item.file}  (incoming ${item.timestamp})`);
     if (item.liveUnreadable) {
       lines.push("   The live file could not be read safely; resolve the error before reconciling.");
+    } else if (item.jsonParseError) {
+      lines.push("   Could not parse live or incoming JSON; inspect both files before merging.");
     } else if (item.liveMissing) {
       lines.push(`   The live file is gone. Review ${item.sidecar} and restore it.`);
     } else if (item.identical) {
       lines.push("   Identical to your copy — nothing to merge; the sidecar can be deleted.");
-    } else if (item.jsonParseError) {
-      lines.push("   Could not parse live or incoming JSON; inspect both files before merging.");
     } else {
       let printedDetail = false;
       if (item.missingKeys.length) {
@@ -425,6 +439,24 @@ async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+function _isDirectExecution() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    const entryReal = realpathSync(process.argv[1]);
+    const selfReal = realpathSync(selfPath);
+    return process.platform === "win32"
+      ? entryReal.toLowerCase() === selfReal.toLowerCase()
+      : entryReal === selfReal;
+  } catch {
+    const entryResolved = path.resolve(process.argv[1]);
+    const selfResolved = path.resolve(selfPath);
+    return process.platform === "win32"
+      ? entryResolved.toLowerCase() === selfResolved.toLowerCase()
+      : entryResolved === selfResolved;
+  }
+}
+
+if (_isDirectExecution()) {
   main().catch(() => process.exit(0));
 }

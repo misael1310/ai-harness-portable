@@ -1,6 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateStopEvent, REASON_CODES, NORMAL_STOP } from "./agy-stop-gate.mjs";
 
@@ -132,5 +135,25 @@ describe("agy-stop-gate.mjs - process contract", () => {
       JSON.stringify({ ...CONTINUE_PAYLOAD, transcriptPath: secret, error: secret }),
     );
     assert.ok(!stdout.includes("SHOULD-NOT-LEAK"));
+  });
+
+  it("R1-01: runs normally when invoked through a directory junction or symlink", (t) => {
+    const linkParent = mkdtempSync(join(tmpdir(), "agy-stop-r101-"));
+    t.after(() => rmSync(linkParent, { recursive: true, force: true }));
+    const agentsDir = resolve(dirname(HOOK_PATH), "..");
+    const linkPath = join(linkParent, "agents-link");
+    try {
+      symlinkSync(agentsDir, linkPath, "junction");
+    } catch {
+      return t.skip("junction/symlink creation unavailable");
+    }
+    const stdout = execFileSync(process.execPath, [join(linkPath, "hooks", "agy-stop-gate.mjs")], {
+      input: JSON.stringify(CONTINUE_PAYLOAD),
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.decision, "continue");
+    assert.equal(parsed.reason, REASON_CODES.REVIEW_GATE_PASS_REQUIRED);
   });
 });

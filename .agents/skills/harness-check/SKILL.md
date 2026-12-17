@@ -29,7 +29,7 @@ Run a read-only self-test of the AI workspace to verify loading integrity before
    - `CLAUDE.md` + `.claude/`
    - `opencode.json`
    - `.cursor/rules/*.mdc`
-   - `.agents/` (`hooks.json`, `skills/`, `agents/` — workspace adapter shared by Antigravity 2.0 and CLI)
+   - `.agents/` (`hooks.json`, `hooks/` scripts and tests, `skills/`, `agents/` — verify every path listed in `.ai/canonical-files.json` `antigravity_artifacts`; workspace adapter shared by Antigravity 2.0 and CLI)
 
 3. **Produce summary**:
    - **Loaded files**: Count of canonical `.ai/` files present.
@@ -37,10 +37,12 @@ Run a read-only self-test of the AI workspace to verify loading integrity before
    - **Current task**: Title and status from `.ai/AGENT_HANDOFF.md`.
    - **Drift / missing artifacts**: Any inconsistency between canon and tool entry points.
    - **Pending reconciliation**: run `node .ai/scripts/reconcile-state.mjs` if Node is available and
-     report the pending count. Any pending item means an upgrade preserved local content whose
-     incoming scaffold is unmerged — name the files and point at `harness-reconcile`.
+     report the pending count and any scan errors. If the detector reports an incomplete scan or
+     errors (even when `pending` is `0`), report those errors as issues. Any pending item means an
+     upgrade preserved local content whose incoming scaffold is unmerged — name the files and point
+     at `harness-reconcile`.
    - **Review telemetry**: Rotation count vs review threshold from `.ai/.harness-state.json` (if present).
 
-4. **Verdict**: End with `Harness OK` or `Harness check found N issues — see above`.
+4. **Verdict**: End with `Harness OK` only if all required files exist, there is no drift, and any reconciliation scan completed without errors; otherwise end with `Harness check found N issues — see above`.
 
 Do not edit files during this pass; it is strictly read-only.

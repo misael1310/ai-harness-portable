@@ -17,8 +17,10 @@
  * and never carries payload-derived text.
  */
 
+import { realpathSync } from "node:fs";
+import path from "node:path";
 import { stdin } from "node:process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 /** Frozen reason codes. The Stop `reason` is injected back into model context. */
 export const REASON_CODES = Object.freeze({
@@ -119,7 +121,25 @@ async function main() {
   _emitAndExit(evaluateStopEvent(payload));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function _isDirectExecution() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    const entryReal = realpathSync(process.argv[1]);
+    const selfReal = realpathSync(selfPath);
+    return process.platform === "win32"
+      ? entryReal.toLowerCase() === selfReal.toLowerCase()
+      : entryReal === selfReal;
+  } catch {
+    const entryResolved = path.resolve(process.argv[1]);
+    const selfResolved = path.resolve(selfPath);
+    return process.platform === "win32"
+      ? entryResolved.toLowerCase() === selfResolved.toLowerCase()
+      : entryResolved === selfResolved;
+  }
+}
+
+if (_isDirectExecution()) {
   // Never let a thrown error or a rejected promise print payload text — a stack trace can
   // carry `transcriptPath` or `artifactDirectoryPath`. Emit the safe branch and exit.
   process.on("uncaughtException", () => _emitAndExit(allowStop()));

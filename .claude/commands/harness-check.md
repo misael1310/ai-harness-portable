@@ -64,14 +64,17 @@ Steps:
    - **Hook self-test**: if Node.js is available, run
      `node .claude/hooks/stop-review-gate.test.mjs`; otherwise report it as skipped.
    - **Pending reconciliation**: if Node.js is available, run
-     `node .ai/scripts/reconcile-state.mjs` and report the pending count. Any pending item means
-     a harness upgrade preserved local content and its incoming scaffold has not been merged —
-     name the files and point at `/harness-reconcile`. Otherwise report it as skipped.
+     `node .ai/scripts/reconcile-state.mjs` and report the pending count and any scan errors. If the
+     detector reports an incomplete scan or errors (even when `pending` is `0`), treat those errors
+     as issues. Any pending item means a harness upgrade preserved local content and its incoming
+     scaffold has not been merged — name the files and point at `/harness-reconcile`. Otherwise
+     report it as skipped.
    - **Pending review reminder**: read `.ai/.harness-state.json` if present and report rotation
      count vs review-due threshold (default 10 rotations).
 
-5. End with a one-line confirmation: `Harness OK` or `Harness check found N issues — see
-   above`.
+5. End with a one-line confirmation: `Harness OK` only if no files are missing, no drift is found,
+   and any reconciliation scan completed without errors; otherwise `Harness check found N issues —
+   see above`.
 
 Keep the entire output under ~250 lines. Do not edit any files; this is a read-only check.
 

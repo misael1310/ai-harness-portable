@@ -10,6 +10,7 @@ mainAgent: false
 subagent: true
 model: inherit
 commandExecutionPolicy: off
+inheritMcp: false
 ---
 
 # System Prompt

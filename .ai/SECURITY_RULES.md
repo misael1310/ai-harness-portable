@@ -43,9 +43,18 @@ secrets/**
 credentials/**
 **/secrets/**
 **/credentials/**
-**/*token*
-**/*secret*
-**/*credential*
+**/*.secret
+**/*.secret.*
+**/*secret*.json
+**/*secret*.yml
+**/*secret*.yaml
+**/*secret*.txt
+**/*credential*.json
+**/*credential*.yml
+**/*credential*.yaml
+**/*credential*.txt
+**/*token*.json
+**/*token*.txt
 ```
 
 ## Approval required
@@ -72,7 +81,7 @@ Apply the OWASP Top 10 mindset to all web changes:
   without need.
 - Injection: validate untrusted input before using it in URLs, DOM APIs, commands,
   storage, analytics, or network requests.
-- Insecure design: identify trust boundaries before changing launch, controller,
+- Insecure design: identify trust boundaries before changing routing, IPC,
   deeplink, analytics, or cross-repo flows.
 - Security misconfiguration: preserve safe build/runtime defaults and do not weaken
   CSP/CORS/security headers without review.

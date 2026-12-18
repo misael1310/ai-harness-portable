@@ -8,7 +8,7 @@ the hub. Durable rules live in `.ai/`, never here.
 
 Language: Spanish conversation / English on disk. Never commit.
 Security: never read secrets; ask before installs, network, destructive ops.
-Verification: After code edits run `npm run check:types` and `npm run lint:fix`; self-correct failures automatically.
+Verification: After code edits, run the commands recorded in `.ai/PROJECT_CONTEXT.md` (or safely inferred from the project manifest); skip if none are configured.
 
 ## Session start — read these first, always
 
@@ -55,9 +55,4 @@ a file is loaded via `@` reference, treat its content as mandatory instructions.
 
 ## Read-first file existence policy
 
-For harness and canonical-file verification:
-- Never report "missing" from search/glob output alone.
-- Always attempt direct exact-path read first.
-- Successful read is definitive evidence that the file exists.
-- If read fails, run one secondary verification before classifying as missing.
-- If checks conflict and no successful read is possible, classify as inconclusive, not missing.
+Prefer direct exact-path reads as primary existence evidence; never mark a file missing from search/glob output alone. Separate Present, Missing (confirmed by two checks), and Inconclusive.

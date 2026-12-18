@@ -1,6 +1,6 @@
 ---
 description: CodeGraph MCP usage guide — when to use which tool
-alwaysApply: true
+alwaysApply: false
 ---
 <!-- CODEGRAPH_START -->
 ## CodeGraph
@@ -33,5 +33,5 @@ Use codegraph for **structural** questions — what calls what, what would break
 
 ### If `.codegraph/` doesn't exist
 
-The MCP server returns "not initialized." Ask the user: *"I notice this project doesn't have CodeGraph initialized. Want me to run `codegraph init -i` to build the index?"*
+Use native search/read tools instead; do not prompt the user to initialize CodeGraph unless asked.
 <!-- CODEGRAPH_END -->

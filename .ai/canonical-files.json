@@ -27,7 +27,9 @@
     "settings": ".claude/settings.json",
     "hooks": [
       ".claude/hooks/block-destructive.mjs",
+      ".claude/hooks/block-destructive.test.mjs",
       ".claude/hooks/protect-sensitive-paths.mjs",
+      ".claude/hooks/protect-sensitive-paths.test.mjs",
       ".claude/hooks/session-start-status.mjs",
       ".claude/hooks/stop-review-gate.mjs",
       ".claude/hooks/stop-review-gate.test.mjs"

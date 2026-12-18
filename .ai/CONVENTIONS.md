@@ -8,8 +8,7 @@ this file if they apply to your project.
 
 ## General
 
-- Private methods and properties should be prefixed with an underscore (or your
-  language's privacy convention).
+- Follow the repository's existing naming and visibility conventions (stack-specific rules belong in `.ai/extras/conventions/`).
 - When working with URLs, use `new URL()` (or your language equivalent); consult Context7
   for current URL API behavior and validate protocol, host, base URL, and relative URL
   handling when input may be external.
@@ -17,12 +16,11 @@ this file if they apply to your project.
 - Use Context7 MCP for current library, framework, SDK, API, CLI, cloud-service, URL,
   and security documentation.
 - Keep changes minimal, local, and easy to review.
-- Never guess. Prefer evidence from files and current documentation over model memory.
-  When unsure about library, framework, SDK, API, CLI, cloud-service, URL, security, or
-  platform behavior, consult Context7 first. If Context7 is insufficient and internet
-  access is approved and required, search the internet. After that, ask the human
-  clearly about anything still unknown or needing further verification before answering
-  or editing.
+- Prefer evidence from files and current documentation over model memory. Consult
+  Context7 when unsure about external API or platform behavior. For trivial, reversible
+  implementation details, use a reasonable documented assumption and keep working; ask
+  the human only when ambiguity materially affects requirements, architecture, security,
+  or requires mandatory authorization.
 - For multi-repository runtime behavior, read `.ai/RETRIEVAL_INDEX.md` and retrieve the
   smallest relevant context from sibling repositories before editing.
 
@@ -31,7 +29,6 @@ this file if they apply to your project.
 - **Self-Documenting Code**: Prioritize intention-revealing names for variables, functions, and classes over comments. Code should explain *what* it does; comments should only explain *why* (business rules, workarounds, or constraints).
 - **Clean Code**: Keep functions small and focused on a single responsibility (SRP). Reduce cyclomatic complexity with early returns and guard clauses. Avoid magic numbers and strings.
 - **Wise DRY (Don't Repeat Yourself)**: Extract duplicated logic into shared utilities, but beware of premature abstraction. A little duplication is cheaper than the wrong abstraction (AHA - Avoid Hasty Abstractions). Abstract only when a clear, shared concept emerges.
-- **Design Patterns**: Leverage well-known software design patterns (e.g., Factory, Strategy, Observer, Repository, MVC) for recurring architectural problems. Do not reinvent the wheel for solved problems.
 - **Self-Testing**: Write code that is inherently self-testable. After code changes run the project's verification gates (typecheck, lint, unit/integration tests if available). If a test runner is configured, accompany logic changes with deterministic automated tests.
 - **Continuous Verification & Self-Correction**: Whenever you add, update, or remove code, you MUST run the project's verification commands recorded in `.ai/PROJECT_CONTEXT.md`. If any gate fails, read the error trace, analyze the failure, and iteratively fix until all pass. Do not stop and wait for the human to tell you to fix the error.
 

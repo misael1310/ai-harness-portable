@@ -7,6 +7,7 @@
  * review execution.
  */
 
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { stdin } from "node:process";
@@ -18,6 +19,8 @@ export const CHEAP_MAX_FILES = 3;
 export const CHEAP_MAX_LINES = 150;
 export const ARCH_MIN_FILES = 11;
 export const ARCH_MIN_LINES = 501;
+export const UNTRACKED_MAX_BYTES = 256 * 1024;
+export const CONTENT_HASH_MAX_BYTES = 8 * 1024 * 1024;
 
 const GIT_RENAME_THRESHOLD = "50%";
 const GIT_RENAME_LIMIT = 1000;
@@ -73,12 +76,56 @@ export const SECURITY_GLOBS = Object.freeze([
   "**/.env.*",
   "**/*.pem",
   "**/*.key",
-  "**/*token*",
-  "**/*token*/**",
-  "**/*secret*",
-  "**/*secret*/**",
-  "**/*credential*",
-  "**/*credential*/**",
+  "**/jwt*",
+  "**/oauth*",
+  "**/*auth*token*",
+  "**/*access*token*",
+  "**/*refresh*token*",
+  "**/*session*token*",
+  "**/token-store*",
+  "**/token/**",
+  "**/secret-store*",
+  "**/secret/**",
+  "**/*-secret*",
+  "**/*_secret*",
+  "**/*.secret",
+  "**/*.secret.*",
+  "**/*secret*.json",
+  "**/*secret*.yml",
+  "**/*secret*.yaml",
+  "**/*secret*.toml",
+  "**/*secret*.env",
+  "**/*secret*.ini",
+  "**/*secret*.cfg",
+  "**/*secret*.conf",
+  "**/*secret*.txt",
+  "**/credential-store*",
+  "**/credential/**",
+  "**/*-credential*",
+  "**/*_credential*",
+  "**/*credential*.json",
+  "**/*credential*.yml",
+  "**/*credential*.yaml",
+  "**/*credential*.toml",
+  "**/*credential*.env",
+  "**/*credential*.ini",
+  "**/*credential*.cfg",
+  "**/*credential*.conf",
+  "**/*credential*.txt",
+  // Token data files: keep in step with the token deny rules in .claude/settings.json
+  // and opencode.json, so a file the permissions treat as a secret also gets the
+  // blocking security route when it changes outside the agent's tools.
+  "**/*token*.json",
+  "**/*token*.yml",
+  "**/*token*.yaml",
+  "**/*token*.toml",
+  "**/*token*.env",
+  "**/*token*.ini",
+  "**/*token*.cfg",
+  "**/*token*.conf",
+  "**/*token*.txt",
+  "**/*.token",
+  "**/.token",
   "**/secrets/**",
   "**/credentials/**",
   "**/Dockerfile*",
@@ -109,12 +156,34 @@ const HARNESS_EXACT = Object.freeze([
 
 const DATA_INTEGRITY_GLOBS = Object.freeze([
   "**/migrations/**",
+  "**/*-migration*",
+  "**/*_migration*",
   "**/*.sql",
-  "**/*schema*",
-  "**/seed*",
-  "**/*sync*",
-  "**/*import*",
-  "**/*export*",
+  "**/*.prisma",
+  "**/prisma/**",
+  "**/drizzle/**",
+  "**/db/**",
+  "**/database/**",
+  "**/db/schema*",
+  "**/schemas/db/**",
+  "**/seeds/**",
+  "**/seeders/**",
+  "**/seed.*",
+  "**/*.seed.*",
+  "**/etl/**",
+  "**/data-import/**",
+  "**/data-export/**",
+  "**/data-sync/**",
+  "**/db-sync/**",
+  "**/data-import*",
+  "**/data-export*",
+  "**/import-data*",
+  "**/export-data*",
+  "**/db-import*",
+  "**/db-export*",
+  "**/sync-db*",
+  "**/*-sync.*",
+  "**/*_sync.*",
   "**/rls/**",
   "**/policies/**",
 ]);
@@ -246,7 +315,11 @@ export function parsePorcelainZ(raw) {
 
     const status = entry.slice(0, PORCELAIN_STATUS_WIDTH);
     const [indexStatus, worktreeStatus] = status;
-    const filePath = normalizePath(entry.slice(PORCELAIN_PATH_OFFSET));
+    // `path` is normalized for route classification only. Filesystem operations must
+    // use Git's original name: on POSIX `docs\guide.md` and `docs/guide.md` differ.
+    const gitPath = entry.slice(PORCELAIN_PATH_OFFSET);
+    const filePath = normalizePath(gitPath);
+    const rawPathField = gitPath !== filePath ? { rawPath: gitPath } : {};
     if (!filePath) {
       throw new Error(`malformed porcelain record: missing path in ${JSON.stringify(entry)}`);
     }
@@ -262,13 +335,14 @@ export function parsePorcelainZ(raw) {
           `malformed porcelain rename/copy record: missing old path for ${JSON.stringify(entry)}`,
         );
       }
-      changes.push({ path: filePath, oldPath, status, untracked: false });
+      changes.push({ path: filePath, oldPath, status, untracked: false, ...rawPathField });
       i += 1;
     } else {
       changes.push({
         path: filePath,
         status,
         untracked: status === "??",
+        ...rawPathField,
       });
     }
     i += 1;
@@ -363,11 +437,15 @@ export function buildChangeRecords(statusChanges, numstatRecords) {
     const key = [...paths].sort().join("\0");
     if (trackedRecords.has(key) || seen.has(key)) continue;
     seen.add(key);
+    const hasMeasuredLines =
+      typeof change.added === "number" &&
+      Number.isSafeInteger(change.added) &&
+      !change.binary;
     records.push({
       paths,
-      added: null,
-      deleted: null,
-      binary: false,
+      added: hasMeasuredLines ? change.added : null,
+      deleted: hasMeasuredLines ? (change.deleted ?? 0) : null,
+      binary: Boolean(change.binary),
       untracked: change.untracked,
     });
   }
@@ -621,29 +699,187 @@ export function _safeExecEnv(baseEnv = process.env) {
   return env;
 }
 
+// Safely count lines of a regular, non-symlink, <= UNTRACKED_MAX_BYTES UTF-8
+// untracked file inside repoRoot. Returns { added: null, deleted: null, binary }
+// whenever the size cannot be safely bounded (symlinks, >256 KB, NUL bytes,
+// missing/unreadable, or path escape), preserving fail-closed behavior.
+export function measureUntrackedFile(repoRoot, relPath) {
+  const unknown = { added: null, deleted: null, binary: false, size: null, mtimeMs: null };
+  const resolvedRoot = path.resolve(repoRoot);
+  const absPath = path.resolve(resolvedRoot, relPath);
+  if (!_isInsidePath(resolvedRoot, absPath)) return unknown;
+  try {
+    const st = fs.lstatSync(absPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > UNTRACKED_MAX_BYTES) return unknown;
+    const realRoot = _realPathOrResolved(resolvedRoot);
+    const realFile = fs.realpathSync(absPath);
+    if (!_isInsidePath(realRoot, realFile)) return unknown;
+    const buf = fs.readFileSync(realFile);
+    if (buf.includes(0)) {
+      return { added: null, deleted: null, binary: true, size: st.size, mtimeMs: st.mtimeMs };
+    }
+    if (buf.length === 0) {
+      return { added: 0, deleted: 0, binary: false, size: 0, mtimeMs: st.mtimeMs };
+    }
+    const lines = buf.toString("utf8").replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").length;
+    return { added: lines, deleted: 0, binary: false, size: st.size, mtimeMs: st.mtimeMs };
+  } catch {
+    return unknown;
+  }
+}
+
+// Identity of a dirty submodule checkout: its HEAD commit, its status (including
+// untracked names) and its diff against HEAD. Untracked file contents inside the
+// submodule are not hashed. Returns null if git fails or the diff is too large.
+function _submoduleIdentity(absPath) {
+  const run = (args) =>
+    execFileSync(
+      "git",
+      ["-c", "core.fsmonitor=false", "-C", absPath, ...args],
+      {
+        cwd: os.homedir(),
+        encoding: "buffer",
+        env: _safeExecEnv(),
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: CONTENT_HASH_MAX_BYTES,
+      },
+    );
+  try {
+    const h = createHash("sha256");
+    h.update(run(["rev-parse", "HEAD"]));
+    h.update("\0");
+    h.update(run(["status", "--porcelain=v1", "-z", "-uall"]));
+    h.update("\0");
+    h.update(run(["diff", "--no-ext-diff", "--binary", "HEAD", "--"]));
+    return `submodule:${h.digest("hex")}`;
+  } catch {
+    return null;
+  }
+}
+
+// Content identity of one changed path in the worktree, for duplicate-gate detection.
+// Returns "missing" for a deleted path, "link:<target>" for a symlink, "sha256:<hex>" for a
+// regular file, "submodule:<hex>" for a submodule checkout, or null when the content
+// cannot be identified safely (too large, other directory, unreadable, or outside the
+// repository). Callers must not suppress the gate when any identity is null.
+export function hashWorktreeContent(repoRoot, relPath) {
+  const resolvedRoot = path.resolve(repoRoot);
+  const absPath = path.resolve(resolvedRoot, relPath);
+  if (!_isInsidePath(resolvedRoot, absPath) || absPath === resolvedRoot) return null;
+  try {
+    const st = fs.lstatSync(absPath);
+    if (st.isSymbolicLink()) return `link:${fs.readlinkSync(absPath)}`;
+    // A changed path that is a directory is a submodule (gitlink); its checkout has a
+    // `.git` file or directory of its own.
+    if (st.isDirectory()) {
+      return fs.existsSync(path.join(absPath, ".git")) ? _submoduleIdentity(absPath) : null;
+    }
+    if (!st.isFile() || st.size > CONTENT_HASH_MAX_BYTES) return null;
+    const realRoot = _realPathOrResolved(resolvedRoot);
+    const realFile = fs.realpathSync(absPath);
+    if (!_isInsidePath(realRoot, realFile)) return null;
+    return `sha256:${createHash("sha256").update(fs.readFileSync(realFile)).digest("hex")}`;
+  } catch (err) {
+    return err?.code === "ENOENT" ? "missing" : null;
+  }
+}
+
+// `stagedRaw` is `git diff --cached --raw -z --no-abbrev HEAD` (index blob ids), and
+// `contentIdentities` holds `{ path, identity }` from `hashWorktreeContent` for every
+// changed path. Status and numstat alone are not enough: two different edits to the
+// same line produce identical status and line counts. Returns "" (never suppress)
+// when any content identity is unknown.
+export function computeWorktreeFingerprint(
+  statusRaw,
+  numstatRaw,
+  untrackedMeasurements = [],
+  { stagedRaw = "", contentIdentities = [] } = {},
+) {
+  if (contentIdentities.some((c) => !c.identity)) return "";
+  const h = createHash("sha256");
+  h.update(String(statusRaw || ""));
+  h.update("\0---\0");
+  h.update(String(numstatRaw || ""));
+  h.update("\0---\0");
+  h.update(String(stagedRaw || ""));
+  h.update("\0---\0");
+  const sorted = [...untrackedMeasurements].sort((a, b) => a.path.localeCompare(b.path));
+  for (const m of sorted) {
+    h.update(`${m.path}:${m.size}:${m.mtimeMs}:${m.added}:${m.binary}\0`);
+  }
+  h.update("\0---\0");
+  const identities = [...contentIdentities].sort((a, b) => a.path.localeCompare(b.path));
+  for (const c of identities) {
+    h.update(`${c.path}\0${c.identity}\0`);
+  }
+  return h.digest("hex");
+}
+
+function _gateStateFilePath(repoRoot, sessionKey) {
+  const keyHash = createHash("sha256")
+    .update(`${_realPathOrResolved(repoRoot)}\0${sessionKey}`)
+    .digest("hex")
+    .slice(0, 24);
+  return path.join(os.tmpdir(), "ai-harness-stop-gate", `${keyHash}.json`);
+}
+
+export function shouldSuppressDuplicateGate(stateFilePath, fingerprint, route) {
+  if (!stateFilePath || !fingerprint || !route || route === ROUTES.NONE) return false;
+  try {
+    const raw = fs.readFileSync(stateFilePath, "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed?.fingerprint === fingerprint && parsed?.route === route;
+  } catch {
+    return false;
+  }
+}
+
+export function recordGateFingerprint(stateFilePath, fingerprint, route) {
+  if (!stateFilePath || !fingerprint) return;
+  try {
+    fs.mkdirSync(path.dirname(stateFilePath), { recursive: true });
+    fs.writeFileSync(stateFilePath, JSON.stringify({ fingerprint, route, ts: Date.now() }));
+  } catch {
+    // Non-fatal: failing to persist dedup state just falls back to normal gating.
+  }
+}
+
 export function collectGitRoute() {
-  const statusChanges = parsePorcelainZ(
-    _git([
-      ...GIT_RENAME_CONFIG,
-      "status",
-      "--porcelain=v1",
-      "-z",
-      "-uall",
-      `--find-renames=${GIT_RENAME_THRESHOLD}`,
-    ]),
-  );
-  const numstatRecords = parseNumstatZ(
-    _git([
-      ...GIT_RENAME_CONFIG,
-      "diff",
-      "--numstat",
-      "-z",
-      `--find-renames=${GIT_RENAME_THRESHOLD}`,
-      `--find-copies=${GIT_RENAME_THRESHOLD}`,
-      "HEAD",
-      "--",
-    ]),
-  );
+  const statusRaw = _git([
+    ...GIT_RENAME_CONFIG,
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "-uall",
+    `--find-renames=${GIT_RENAME_THRESHOLD}`,
+  ]);
+  const numstatRaw = _git([
+    ...GIT_RENAME_CONFIG,
+    "diff",
+    "--numstat",
+    "-z",
+    `--find-renames=${GIT_RENAME_THRESHOLD}`,
+    `--find-copies=${GIT_RENAME_THRESHOLD}`,
+    "HEAD",
+    "--",
+  ]);
+  const stagedRaw = _git(["diff", "--cached", "--raw", "-z", "--no-abbrev", "HEAD", "--"]);
+  const statusChanges = parsePorcelainZ(statusRaw);
+  const untrackedMeasurements = [];
+  const contentIdentities = [];
+  for (const change of statusChanges) {
+    const fsPath = change.rawPath ?? change.path;
+    contentIdentities.push({ path: fsPath, identity: hashWorktreeContent(REPO_ROOT, fsPath) });
+    if (change.untracked) {
+      const m = measureUntrackedFile(REPO_ROOT, fsPath);
+      change.added = m.added;
+      change.deleted = m.deleted;
+      change.binary = m.binary;
+      untrackedMeasurements.push({ path: change.path, ...m });
+    }
+  }
+  const numstatRecords = parseNumstatZ(numstatRaw);
   const records = buildChangeRecords(statusChanges, numstatRecords);
   // Top-level dirs come from the HEAD tree, not the index (`ls-files`), so a
   // staged-but-uncommitted new module still registers as a new boundary.
@@ -653,7 +889,12 @@ export function collectGitRoute() {
       .filter((file) => file.includes("/"))
       .map((file) => file.split("/")[0]),
   );
-  return classifyRoute(records, { trackedTopLevelDirs });
+  const result = classifyRoute(records, { trackedTopLevelDirs });
+  const fingerprint = computeWorktreeFingerprint(statusRaw, numstatRaw, untrackedMeasurements, {
+    stagedRaw,
+    contentIdentities,
+  });
+  return { ...result, fingerprint };
 }
 
 function _countsText(counts) {
@@ -720,24 +961,45 @@ async function _readStdin(timeoutMs = STDIN_TIMEOUT_MS) {
 }
 
 async function main() {
+  let sessionKey = "";
   const raw = await _readStdin();
   if (raw.trim()) {
     try {
       const payload = JSON.parse(raw);
       if (payload.stop_hook_active === true) process.exit(0);
+      sessionKey = String(payload.session_id || payload.transcript_path || "").trim();
     } catch {
       // Malformed hook input should not suppress the deterministic review floor.
     }
   }
 
+  const stateFilePath = sessionKey ? _gateStateFilePath(REPO_ROOT, sessionKey) : "";
+
   let output;
+  let pendingRecord = null;
   try {
-    output = hookOutputForRoute(collectGitRoute());
+    const result = collectGitRoute();
+    if (stateFilePath && shouldSuppressDuplicateGate(stateFilePath, result.fingerprint, result.route)) {
+      process.exit(0);
+    }
+    output = hookOutputForRoute(result);
+    if (stateFilePath) {
+      pendingRecord = () => recordGateFingerprint(stateFilePath, result.fingerprint, result.route);
+    }
   } catch {
     output = hookOutputForRoute(_fullGateFallback());
   }
 
-  if (output) process.stdout.write(`${output}\n`);
+  // Persist the dedup record only after the output has been handed to stdout. If the
+  // process dies before that, the next Stop re-emits the gate instead of suppressing a
+  // block that Claude Code never received.
+  if (output) {
+    process.stdout.write(`${output}\n`, (err) => {
+      if (!err && pendingRecord) pendingRecord();
+    });
+  } else if (pendingRecord) {
+    pendingRecord();
+  }
 }
 
 function _fullGateFallback() {

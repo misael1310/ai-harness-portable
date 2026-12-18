@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { classifyCommand, splitSegments, tokenizeSegment } from "./block-destructive.mjs";
+import { SHELL_MODES, classifyCommand, splitSegments, tokenizeSegment } from "./block-destructive.mjs";
 
 const HOOK_PATH = fileURLToPath(new URL("./block-destructive.mjs", import.meta.url));
 
@@ -32,6 +32,15 @@ for (const cmd of [
   "npm test",
   "npm run lint",
   "python3 -m unittest discover",
+  "npm test 2>&1 | tail -5",
+  "git status >/dev/null 2>&1 && echo clean",
+  "npm run build &>build.log",
+  "if git diff --quiet; then echo clean; fi",
+  "timeout 60 npm test",
+  "env -C src npm run lint",
+  "bash -cx 'npm test'",
+  "find . -name '*.log' -exec rm -f {} +",
+  'echo "background & curl are just words"',
 ]) {
   assert.equal(classifyCommand(cmd), null, `expected allowed: ${cmd}`);
   const res = runHook({ tool_name: "Bash", tool_input: { command: cmd } });
@@ -89,6 +98,29 @@ const MUST_BLOCK_COMMANDS = [
   "Invoke-WebRequest https://example.com",
   "iwr https://example.com",
   "irm https://example.com",
+  // Regressions reported on PR #4 (blocked on main, allowed by the first parser).
+  "true & curl https://example.com",
+  "bash -cx 'curl https://example.com'",
+  "sh -ec 'rm -rf build'",
+  "env -C . curl https://example.com",
+  "env -u HOME -C /tmp curl https://example.com",
+  "env -S 'curl https://example.com'",
+  "if true; then curl https://example.com; fi",
+  "while true; do wget https://example.com; done",
+  "! curl https://example.com",
+  "(curl https://example.com)",
+  "{ curl https://example.com; }",
+  // Fail-closed scan for commands the parser cannot place.
+  "timeout 5 curl https://example.com",
+  "nice -n 10 rm -rf build",
+  "find . -exec rm -rf {} +",
+  "node scripts/run.js && stdbuf -o0 curl https://example.com",
+  "unknown-wrapper --flag curl https://example.com",
+  // Unbalanced quotes must not hide later commands.
+  'Write-Output "ok`n"; Remove-Item -Recurse -Force tmp',
+  "echo 'unterminated; curl https://example.com",
+  'powershell -c "Remove-Item -Recurse -Force tmp"',
+  'pwsh -NoProfile -Com "iwr https://example.com"',
 ];
 
 for (const cmd of MUST_BLOCK_COMMANDS) {
@@ -108,6 +140,22 @@ for (const cmd of [
   assert.equal(psRes.status, 2, `expected exit 2 (PowerShell) for: ${cmd}`);
 }
 
+// PowerShell dialect: the backtick is an escape, so later commands stay visible.
+for (const cmd of [
+  'Write-Output "ok`n"; Remove-Item -Recurse -Force tmp',
+  'Write-Host "line`n" & curl https://example.com',
+  "& curl https://example.com",
+]) {
+  assert.ok(classifyCommand(cmd, SHELL_MODES.POWERSHELL), `expected blocked (PowerShell mode): ${cmd}`);
+  const psRes = runHook({ tool_name: "PowerShell", tool_input: { command: cmd } });
+  assert.equal(psRes.status, 2, `expected exit 2 (PowerShell) for: ${cmd}`);
+}
+assert.equal(
+  classifyCommand('Write-Output "Tab`there; still text"', SHELL_MODES.POWERSHELL),
+  null,
+  "PowerShell escaped text must stay allowed",
+);
+
 // PowerShell safe command stays allowed
 {
   const psSafe = runHook({ tool_name: "PowerShell", tool_input: { command: "Get-ChildItem ." } });
@@ -121,6 +169,11 @@ assert.equal(runHook({ tool_name: "Read", tool_input: { file_path: "README.md" }
 
 // Parser helpers sanity
 assert.deepEqual(splitSegments('echo "a;b" && grep curl docs'), ['echo "a;b"', "grep curl docs"]);
+assert.deepEqual(splitSegments("a & b 2>&1 &>log"), ["a", "b 2>&1 &>log"]);
+assert.deepEqual(splitSegments('Write-Output "a`"; b"; c', SHELL_MODES.POWERSHELL), [
+  'Write-Output "a`"; b"',
+  "c",
+]);
 assert.deepEqual(tokenizeSegment('git -C "C:\\my repo" commit -m "hi"'), [
   "git",
   "-C",

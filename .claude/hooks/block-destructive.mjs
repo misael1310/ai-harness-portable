@@ -6,6 +6,9 @@
  * `Bash` and `PowerShell` tools. Parses shell sub-commands instead of matching raw
  * substrings so harmless searches/echoes (e.g. `grep -rn curl docs`) are allowed while
  * flag-order, global-git-option, PowerShell, and compound-command bypasses are blocked.
+ * Parsing follows the tool's dialect (POSIX for `Bash`, PowerShell backtick escapes for
+ * `PowerShell`). When a segment cannot be classified and its executable is not a known
+ * data-only command, the hook scans it for embedded dangerous commands (fail-closed).
  *
  * Exits with code 2 (blocking) on denied commands or malformed non-empty payloads; exits 0
  * when allowed or on empty stdin.
@@ -15,9 +18,91 @@ import path from "node:path";
 import { stdin } from "node:process";
 import { fileURLToPath } from "node:url";
 
-const WRAPPER_PREFIXES = new Set(["sudo", "env", "command", "nohup", "time", "xargs", "&"]);
+// Shell dialects that change quoting and escaping rules. `posix` covers sh/bash/zsh,
+// `powershell` treats the backtick as an escape character, `cmd` treats it literally.
+export const SHELL_MODES = Object.freeze({ POSIX: "posix", POWERSHELL: "powershell", CMD: "cmd" });
+
+const WRAPPER_PREFIXES = new Set([
+  "sudo",
+  "doas",
+  "env",
+  "command",
+  "builtin",
+  "exec",
+  "nohup",
+  "setsid",
+  "time",
+  "nice",
+  "ionice",
+  "timeout",
+  "stdbuf",
+  "xargs",
+  "&",
+]);
+
+// Options that consume the following token, per wrapper. Anything not listed is treated
+// as a boolean flag. Unlisted forms still reach the fail-closed scan in
+// `_classifySingleCommand`, so this table improves precision, not the safety floor.
+const WRAPPER_VALUE_FLAGS = Object.freeze({
+  sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--other-user", "--close-from", "--command-timeout"]),
+  doas: new Set(["-u", "-C"]),
+  env: new Set(["-u", "-C", "--unset", "--chdir"]),
+  xargs: new Set(["-I", "-i", "-n", "-L", "-l", "-P", "-s", "-d", "-E", "-e", "-a", "--max-args", "--max-lines", "--max-procs", "--max-chars", "--delimiter", "--eof", "--arg-file", "--replace", "--process-slot-var"]),
+  time: new Set(["-f", "-o", "--format", "--output"]),
+  nice: new Set(["-n", "--adjustment"]),
+  ionice: new Set(["-c", "-n", "-p", "-P", "-u", "--class", "--classdata"]),
+  timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+  stdbuf: new Set(["-i", "-o", "-e", "--input", "--output", "--error"]),
+});
+
+// Wrappers that take one positional operand before the wrapped command.
+const WRAPPER_POSITIONAL_OPERANDS = Object.freeze({ timeout: 1 });
+
+// Reserved words that can precede a command inside one segment (`if true; then curl x; fi`).
+const SHELL_KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "("]);
+
 const SHELL_WRAPPERS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
 const WIN_SHELL_WRAPPERS = new Set(["cmd", "powershell", "pwsh"]);
+
+// Commands whose arguments are data (search terms, text to print, paths to list), so a
+// word such as `curl` among their arguments is not a command. Every other executable is
+// scanned for embedded dangerous commands when the parser cannot classify it.
+const ARGUMENT_DATA_EXECUTABLES = new Set([
+  "echo",
+  "printf",
+  "grep",
+  "egrep",
+  "fgrep",
+  "rg",
+  "ag",
+  "ack",
+  "git",
+  "cat",
+  "head",
+  "tail",
+  "less",
+  "more",
+  "wc",
+  "ls",
+  "dir",
+  "man",
+  "which",
+  "where",
+  "type",
+  "test",
+  "[",
+  "[[",
+  "write-output",
+  "write-host",
+  "select-string",
+  "sls",
+  "findstr",
+  "get-content",
+  "gc",
+  "get-command",
+  "gcm",
+  "get-help",
+]);
 
 const GIT_GLOBAL_VALUE_FLAGS = new Set([
   "-C",
@@ -80,14 +165,19 @@ function _normalizeExe(token) {
   return base.replace(/\.(exe|cmd|bat|ps1)$/i, "");
 }
 
-// Split a shell command line into individual pipeline/chained segments while
-// honoring single quotes, double quotes, and extracting nested $(...) / `...`.
-export function splitSegments(command) {
+// Split a shell command line into individual pipeline/chained/background segments while
+// honoring the dialect's quoting, and extracting nested $(...) / `...` substitutions.
+// Returns `unbalanced: true` when a quote or backtick is left open, so callers can
+// re-check the command without trusting the quote boundaries.
+function _split(command, mode) {
   const segments = [];
   const nested = [];
   let cur = "";
   let inSingle = false;
   let inDouble = false;
+  let unbalanced = false;
+  const isPowerShell = mode === SHELL_MODES.POWERSHELL;
+  const isPosix = mode === SHELL_MODES.POSIX;
 
   const pushCur = () => {
     if (cur.trim()) segments.push(cur.trim());
@@ -97,6 +187,7 @@ export function splitSegments(command) {
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i];
     const next = command[i + 1] || "";
+    const prev = i > 0 ? command[i - 1] : "";
 
     if (inSingle) {
       cur += ch;
@@ -104,7 +195,14 @@ export function splitSegments(command) {
       continue;
     }
 
-    if (ch === "\\" && (next === '"' || next === "'" || next === "\\")) {
+    // PowerShell: the backtick escapes the next character, inside or outside double quotes.
+    if (isPowerShell && ch === "`") {
+      cur += ch + next;
+      i += 1;
+      continue;
+    }
+
+    if (!isPowerShell && ch === "\\" && (next === '"' || next === "'" || next === "\\")) {
       cur += ch + next;
       i += 1;
       continue;
@@ -144,6 +242,7 @@ export function splitSegments(command) {
         }
         j += 1;
       }
+      if (depth !== 0) unbalanced = true;
       const inner = command.slice(i + 2, depth === 0 ? j - 1 : j);
       if (inner.trim()) nested.push(inner.trim());
       cur += " ";
@@ -151,13 +250,15 @@ export function splitSegments(command) {
       continue;
     }
 
-    // Extract backtick command substitutions outside single quotes.
-    if (ch === "`") {
+    // Extract POSIX backtick command substitutions outside single quotes. In cmd the
+    // backtick is an ordinary character; PowerShell escapes were handled above.
+    if (isPosix && ch === "`") {
       let j = i + 1;
       while (j < command.length && command[j] !== "`") {
         if (command[j] === "\\" && j + 1 < command.length) j += 1;
         j += 1;
       }
+      if (j >= command.length) unbalanced = true;
       const inner = command.slice(i + 1, j);
       if (inner.trim()) nested.push(inner.trim());
       cur += " ";
@@ -179,24 +280,39 @@ export function splitSegments(command) {
         pushCur();
         continue;
       }
+      // A single `&` runs the left side in the background (POSIX), chains commands
+      // (cmd), or is the call operator (PowerShell): in every case what follows is a
+      // new command. Redirections such as `2>&1`, `>&2` and `&>file` are not separators.
+      if (ch === "&" && prev !== ">" && prev !== "<" && next !== ">") {
+        pushCur();
+        continue;
+      }
     }
 
     cur += ch;
   }
   pushCur();
+  if (inSingle || inDouble) unbalanced = true;
 
   for (const sub of nested) {
-    segments.push(...splitSegments(sub));
+    const inner = _split(sub, mode);
+    segments.push(...inner.segments);
+    if (inner.unbalanced) unbalanced = true;
   }
-  return segments;
+  return { segments, unbalanced };
 }
 
-export function tokenizeSegment(segment) {
+export function splitSegments(command, mode = SHELL_MODES.POSIX) {
+  return _split(command, mode).segments;
+}
+
+export function tokenizeSegment(segment, mode = SHELL_MODES.POSIX) {
   const tokens = [];
   let cur = "";
   let inSingle = false;
   let inDouble = false;
   let hasToken = false;
+  const isPowerShell = mode === SHELL_MODES.POWERSHELL;
 
   for (let i = 0; i < segment.length; i += 1) {
     const ch = segment[i];
@@ -212,8 +328,15 @@ export function tokenizeSegment(segment) {
       continue;
     }
 
+    if (isPowerShell && ch === "`") {
+      if (next) cur += next;
+      i += 1;
+      hasToken = true;
+      continue;
+    }
+
     if (inDouble) {
-      if (ch === "\\" && (next === '"' || next === "\\" || next === "$")) {
+      if (!isPowerShell && ch === "\\" && (next === '"' || next === "\\" || next === "$")) {
         cur += next;
         i += 1;
       } else if (ch === '"') {
@@ -225,7 +348,7 @@ export function tokenizeSegment(segment) {
       continue;
     }
 
-    if (ch === "\\") {
+    if (!isPowerShell && ch === "\\") {
       if (next === '"' || next === "'" || next === "\\" || /\s/.test(next)) {
         cur += next;
         i += 1;
@@ -264,10 +387,21 @@ export function tokenizeSegment(segment) {
   return tokens;
 }
 
-function _unwrapCommandTokens(tokens) {
+function _unwrapCommandTokens(inputTokens, mode = SHELL_MODES.POSIX) {
+  let tokens = [...inputTokens];
   let idx = 0;
   while (idx < tokens.length) {
-    const tok = tokens[idx];
+    let tok = tokens[idx];
+
+    // Subshell or group opener glued to the command: `(curl x)`, `{curl x;}`.
+    if (tok.length > 1 && (tok[0] === "(" || tok[0] === "{")) {
+      tok = tok.slice(1);
+      tokens[idx] = tok;
+    }
+    if (SHELL_KEYWORDS.has(tok.toLowerCase())) {
+      idx += 1;
+      continue;
+    }
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
       idx += 1;
       continue;
@@ -275,13 +409,22 @@ function _unwrapCommandTokens(tokens) {
     const exe = _normalizeExe(tok);
     if (WRAPPER_PREFIXES.has(exe)) {
       idx += 1;
-      // Skip wrapper flags such as `sudo -u root` or `xargs -I{}`.
-      while (idx < tokens.length && tokens[idx].startsWith("-")) {
+      const valueFlags = WRAPPER_VALUE_FLAGS[exe] || new Set();
+      while (idx < tokens.length && tokens[idx].startsWith("-") && tokens[idx] !== "--") {
         const flag = tokens[idx];
         idx += 1;
-        if ((flag === "-u" || flag === "-g" || flag === "-n" || flag === "-I") && idx < tokens.length) {
-          idx += 1;
+        // `env -S 'cmd args'` / `env --split-string=...` carries the command in one string.
+        if (exe === "env" && (flag === "-S" || flag === "--split-string" || flag.startsWith("--split-string="))) {
+          const value = flag.includes("=") ? flag.slice(flag.indexOf("=") + 1) : tokens[idx];
+          if (!flag.includes("=")) idx += 1;
+          tokens = [...tokens.slice(0, idx), ...tokenizeSegment(value || "", mode), ...tokens.slice(idx)];
+          break;
         }
+        if (valueFlags.has(flag) && idx < tokens.length) idx += 1;
+      }
+      if (tokens[idx] === "--") idx += 1;
+      for (let n = WRAPPER_POSITIONAL_OPERANDS[exe] || 0; n > 0 && idx < tokens.length; n -= 1) {
+        idx += 1;
       }
       continue;
     }
@@ -393,10 +536,56 @@ function _firstSubcmd(args) {
   return null;
 }
 
-function _classifySingleCommand(tokens) {
-  const unwrapped = _unwrapCommandTokens(tokens);
+function _classifySingleCommand(tokens, mode) {
+  const unwrapped = _unwrapCommandTokens(tokens, mode);
   if (unwrapped.length === 0) return null;
 
+  const direct = _classifyUnwrapped(unwrapped, mode);
+  if (direct) return direct;
+
+  // Fail closed on commands the parser cannot place: when the executable is not one
+  // whose arguments are plain data, look for a dangerous command embedded later in the
+  // segment (`timeout 5 curl x`, `find . -exec rm -rf {} +`, unknown wrappers).
+  const exe = _normalizeExe(unwrapped[0]);
+  if (ARGUMENT_DATA_EXECUTABLES.has(exe)) return null;
+  for (let i = 1; i < unwrapped.length; i += 1) {
+    const candidate = _normalizeExe(unwrapped[i].replace(/^[({]+/, ""));
+    if (!EMBEDDED_TRIGGER_EXECUTABLES.has(candidate)) continue;
+    const reason = _classifySingleCommand(unwrapped.slice(i), mode);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+const EMBEDDED_TRIGGER_EXECUTABLES = new Set([
+  ...NETWORK_EXECUTABLES,
+  "npx",
+  "pnpx",
+  "bunx",
+  "git",
+  "rm",
+  "remove-item",
+  "ri",
+  "rd",
+  "rmdir",
+  "del",
+  "erase",
+  "npm",
+  "yarn",
+  "pnpm",
+  "bun",
+  "pip",
+  "pip3",
+  "uv",
+  "cargo",
+  "docker",
+  ...SHELL_WRAPPERS,
+  ...WIN_SHELL_WRAPPERS,
+]);
+
+const POWERSHELL_COMMAND_FLAG_RE = /^-c(o(m(m(a(n(d)?)?)?)?)?)?$/i;
+
+function _classifyUnwrapped(unwrapped, mode) {
   const exe = _normalizeExe(unwrapped[0]);
   const args = unwrapped.slice(1);
 
@@ -472,28 +661,46 @@ function _classifySingleCommand(tokens) {
   }
 
   // Recurse into `sh -c "..."`, `bash -c "..."`, `cmd /c "..."`, `powershell -Command "..."`.
+  // `-c` may be grouped with other short options (`bash -cx 'cmd'`, `sh -ec 'cmd'`).
   if (SHELL_WRAPPERS.has(exe)) {
-    const cIdx = args.findIndex((a) => /^-[a-z]*c$/i.test(a));
+    const cIdx = args.findIndex((a) => /^-[a-z]*c[a-z]*$/i.test(a));
     if (cIdx >= 0 && args[cIdx + 1]) {
-      return classifyCommand(args[cIdx + 1]);
+      return classifyCommand(args[cIdx + 1], SHELL_MODES.POSIX);
     }
   }
-  if (WIN_SHELL_WRAPPERS.has(exe)) {
-    const idx = args.findIndex((a) => /^(\/c|\/k|-c|-command)$/i.test(a));
+  if (exe === "cmd") {
+    const idx = args.findIndex((a) => /^\/[ck]$/i.test(a));
     if (idx >= 0 && args[idx + 1]) {
-      return classifyCommand(args.slice(idx + 1).join(" "));
+      return classifyCommand(args.slice(idx + 1).join(" "), SHELL_MODES.CMD);
+    }
+  }
+  if (exe === "powershell" || exe === "pwsh") {
+    const idx = args.findIndex((a) => POWERSHELL_COMMAND_FLAG_RE.test(a));
+    if (idx >= 0 && args[idx + 1]) {
+      return classifyCommand(args.slice(idx + 1).join(" "), SHELL_MODES.POWERSHELL);
     }
   }
 
   return null;
 }
 
-export function classifyCommand(command) {
+function _classifyParsed(command, mode) {
+  const { segments, unbalanced } = _split(command, mode);
+  for (const segment of segments) {
+    const reason = _classifySingleCommand(tokenizeSegment(segment, mode), mode);
+    if (reason) return { reason, unbalanced };
+  }
+  return { reason: null, unbalanced };
+}
+
+export function classifyCommand(command, mode = SHELL_MODES.POSIX) {
   if (!command || typeof command !== "string") return null;
-  for (const segment of splitSegments(command)) {
-    const tokens = tokenizeSegment(segment);
-    const reason = _classifySingleCommand(tokens);
-    if (reason) return reason;
+  const first = _classifyParsed(command, mode);
+  if (first.reason) return first.reason;
+  // An unterminated quote or substitution can hide separators. Re-check once without
+  // trusting quote boundaries; this can only add blocks, never remove one.
+  if (first.unbalanced) {
+    return _classifyParsed(command.replace(/["']/g, " "), mode).reason;
   }
   return null;
 }
@@ -523,7 +730,8 @@ async function main() {
     "";
   if (!command) process.exit(0);
 
-  const hit = classifyCommand(command);
+  const mode = toolName === "PowerShell" ? SHELL_MODES.POWERSHELL : SHELL_MODES.POSIX;
+  const hit = classifyCommand(command, mode);
   if (hit) {
     process.stderr.write(
       `Blocked by .claude/hooks/block-destructive.mjs: ${hit}.\n` +

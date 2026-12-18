@@ -829,6 +829,61 @@ assert.equal(ARCH_MIN_LINES, 501);
 }
 
 // ---------------------------------------------------------------------------
+// Integration: a dirty submodule is identified, so an unchanged tree is
+// deduplicated and a new edit inside the submodule re-fires the gate.
+// ---------------------------------------------------------------------------
+
+{
+  const hookPath = fileURLToPath(new URL("./stop-review-gate.mjs", import.meta.url));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "stop-review-gate-sub-"));
+  const gitIn = (dir, ...args) =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const initRepo = (dir) => {
+    fs.mkdirSync(dir, { recursive: true });
+    gitIn(dir, "init", "-q");
+    gitIn(dir, "config", "user.email", "test@example.com");
+    gitIn(dir, "config", "user.name", "Test");
+  };
+  try {
+    const libRepo = path.join(base, "lib");
+    initRepo(libRepo);
+    fs.writeFileSync(path.join(libRepo, "util.js"), "export const u = 1;\n");
+    gitIn(libRepo, "add", ".");
+    gitIn(libRepo, "commit", "-q", "-m", "lib");
+
+    const superRepo = path.join(base, "super");
+    initRepo(superRepo);
+    fs.writeFileSync(path.join(superRepo, "README.md"), "super\n");
+    gitIn(superRepo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", libRepo, "vendor/lib");
+    gitIn(superRepo, "commit", "-q", "-m", "add submodule");
+
+    const runSuper = (sessionId) =>
+      execFileSync(process.execPath, [hookPath], {
+        encoding: "utf8",
+        input: JSON.stringify({ session_id: sessionId, stop_hook_active: false }),
+        env: { ...process.env, CLAUDE_PROJECT_DIR: superRepo },
+      }).trim();
+
+    const subFile = path.join(superRepo, "vendor", "lib", "util.js");
+    fs.writeFileSync(subFile, "export const u = 2;\n");
+    assert.match(hashWorktreeContent(superRepo, "vendor/lib"), /^submodule:[0-9a-f]{64}$/);
+
+    const firstOut = runSuper("sess-sub");
+    assert.notEqual(firstOut, "", "dirty submodule fires the gate");
+    assert.equal(runSuper("sess-sub"), "", "unchanged dirty submodule is deduplicated");
+    fs.writeFileSync(subFile, "export const u = 3;\n");
+    assert.notEqual(runSuper("sess-sub"), "", "a new edit inside the submodule re-fires the gate");
+
+    // A plain directory without its own `.git` has no identity.
+    fs.mkdirSync(path.join(superRepo, "plain-dir"));
+    assert.equal(hashWorktreeContent(superRepo, "plain-dir"), null);
+    assert.equal(hashWorktreeContent(superRepo, "."), null, "the repository root has no identity");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Fingerprint: unknown content identity never deduplicates; different content
 // produces a different fingerprint even with identical status and numstat.
 // ---------------------------------------------------------------------------

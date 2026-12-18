@@ -728,18 +728,53 @@ export function measureUntrackedFile(repoRoot, relPath) {
   }
 }
 
+// Identity of a dirty submodule checkout: its HEAD commit, its status (including
+// untracked names) and its diff against HEAD. Untracked file contents inside the
+// submodule are not hashed. Returns null if git fails or the diff is too large.
+function _submoduleIdentity(absPath) {
+  const run = (args) =>
+    execFileSync(
+      "git",
+      ["-c", "core.fsmonitor=false", "-C", absPath, ...args],
+      {
+        cwd: os.homedir(),
+        encoding: "buffer",
+        env: _safeExecEnv(),
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: CONTENT_HASH_MAX_BYTES,
+      },
+    );
+  try {
+    const h = createHash("sha256");
+    h.update(run(["rev-parse", "HEAD"]));
+    h.update("\0");
+    h.update(run(["status", "--porcelain=v1", "-z", "-uall"]));
+    h.update("\0");
+    h.update(run(["diff", "--no-ext-diff", "--binary", "HEAD", "--"]));
+    return `submodule:${h.digest("hex")}`;
+  } catch {
+    return null;
+  }
+}
+
 // Content identity of one changed path in the worktree, for duplicate-gate detection.
 // Returns "missing" for a deleted path, "link:<target>" for a symlink, "sha256:<hex>" for a
-// regular file, or null when the content cannot be identified safely (too large, not a
-// regular file, unreadable, or outside the repository). Callers must not suppress the
-// gate when any identity is null.
+// regular file, "submodule:<hex>" for a submodule checkout, or null when the content
+// cannot be identified safely (too large, other directory, unreadable, or outside the
+// repository). Callers must not suppress the gate when any identity is null.
 export function hashWorktreeContent(repoRoot, relPath) {
   const resolvedRoot = path.resolve(repoRoot);
   const absPath = path.resolve(resolvedRoot, relPath);
-  if (!_isInsidePath(resolvedRoot, absPath)) return null;
+  if (!_isInsidePath(resolvedRoot, absPath) || absPath === resolvedRoot) return null;
   try {
     const st = fs.lstatSync(absPath);
     if (st.isSymbolicLink()) return `link:${fs.readlinkSync(absPath)}`;
+    // A changed path that is a directory is a submodule (gitlink); its checkout has a
+    // `.git` file or directory of its own.
+    if (st.isDirectory()) {
+      return fs.existsSync(path.join(absPath, ".git")) ? _submoduleIdentity(absPath) : null;
+    }
     if (!st.isFile() || st.size > CONTENT_HASH_MAX_BYTES) return null;
     const realRoot = _realPathOrResolved(resolvedRoot);
     const realFile = fs.realpathSync(absPath);

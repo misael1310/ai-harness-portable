@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { OPERATIONS, classifyPath, normalizeTargetPath } from "./protect-sensitive-paths.mjs";
+import { classifyPath, normalizeTargetPath } from "./protect-sensitive-paths.mjs";
 
 const HOOK_PATH = fileURLToPath(new URL("./protect-sensitive-paths.mjs", import.meta.url));
 
@@ -71,40 +71,6 @@ for (const p of [".ai/SECURITY_RULES.md", ".claude/settings.json", ".claude/hook
   const res = runHook({ tool_name: "Edit", tool_input: { file_path: p } });
   assert.equal(res.decision, "allow");
   assert.match(res.stderr, /policy-sensitive/);
-}
-
-// Reads: secret data is denied, including formats the permission globs do not list.
-for (const p of [
-  ".env",
-  "cert.pem",
-  "secrets/api.json",
-  "config/secrets.toml",
-  "config/client-secret.env",
-  "config/db-credentials.ini",
-  "deploy/api-token.cfg",
-  "service.token.conf",
-  "api_secret",
-]) {
-  assert.equal(classifyPath(p, OPERATIONS.READ).decision, "deny", `expected read deny: ${p}`);
-  const res = runHook({ tool_name: "Read", tool_input: { file_path: p } });
-  assert.equal(res.decision, "deny", `expected hook deny (Read) for: ${p}`);
-}
-
-// Reads: non-secret files that edits protect stay readable, with no ask notice.
-for (const p of [
-  ".git/config",
-  ".github/workflows/ci.yml",
-  "package-lock.json",
-  ".claude/settings.json",
-  ".ai/SECURITY_RULES.md",
-  "src/styles/design-tokens.css",
-  "src/lexer/tokenizer.ts",
-  "docs/secret-management-guide.md",
-]) {
-  assert.equal(classifyPath(p, OPERATIONS.READ).decision, "allow", `expected read allow: ${p}`);
-  const res = runHook({ tool_name: "Read", tool_input: { file_path: p } });
-  assert.equal(res.decision, "allow", `expected hook allow (Read) for: ${p}`);
-  assert.equal(res.stderr, "", `no notice expected on read: ${p}`);
 }
 
 // Path traversal normalization

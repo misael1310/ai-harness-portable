@@ -17,6 +17,7 @@ import {
   classifyRoute,
   computeWorktreeFingerprint,
   filterPathEntries,
+  hashWorktreeContent,
   hookOutputForRoute,
   isCheapPath,
   isDataIntegrityPath,
@@ -788,6 +789,35 @@ assert.equal(ARCH_MIN_LINES, 501);
     assert.match(binaryUntrackedOut, /"decision":"block"/);
     assert.match(binaryUntrackedOut, /full_gate/);
 
+    // Same session, same tracked path, same status and numstat, different content:
+    // the second edit must re-arm the blocking gate (dedup keys on content identity).
+    fs.rmSync(path.join(tmpRepo, "src", "blob.bin"), { force: true });
+    fs.rmSync(path.join(tmpRepo, "src", "utils"), { recursive: true, force: true });
+    fs.writeFileSync(authFile, "export const a = 2;\n");
+    const trackedFirstOut = runHookPayload({ session_id: "sess-tracked", stop_hook_active: false });
+    assert.match(trackedFirstOut, /"decision":"block"/);
+    assert.match(trackedFirstOut, /targeted_security/);
+    const trackedRepeatOut = runHookPayload({ session_id: "sess-tracked", stop_hook_active: false });
+    assert.equal(trackedRepeatOut, "", "identical tracked content in same session is deduplicated");
+    fs.writeFileSync(authFile, "export const a = 3;\n");
+    assert.match(git("diff", "--numstat"), /^1\t1\t/, "fixture keeps numstat identical");
+    const trackedEditedOut = runHookPayload({ session_id: "sess-tracked", stop_hook_active: false });
+    assert.match(
+      trackedEditedOut,
+      /"decision":"block"/,
+      "a new edit with identical status and numstat must re-fire the blocking gate",
+    );
+
+    // Content identity helper.
+    assert.match(hashWorktreeContent(tmpRepo, "src/auth/session.ts"), /^sha256:[0-9a-f]{64}$/);
+    assert.equal(hashWorktreeContent(tmpRepo, "src/auth/deleted.ts"), "missing");
+    assert.equal(hashWorktreeContent(tmpRepo, "../outside.txt"), null);
+    assert.equal(hashWorktreeContent(tmpRepo, "src"), null, "directories have no content identity");
+
+    // Re-create the untracked file for the measurement checks below.
+    fs.mkdirSync(path.join(tmpRepo, "src", "utils"), { recursive: true });
+    fs.writeFileSync(path.join(tmpRepo, "src", "utils", "hello.js"), "export const x = 1;\nexport const y = 2;\n");
+
     // Direct unit check on measureUntrackedFile & dedup helpers.
     const measured = measureUntrackedFile(tmpRepo, "src/utils/hello.js");
     assert.equal(measured.added, 2);
@@ -796,6 +826,61 @@ assert.equal(ARCH_MIN_LINES, 501);
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprint: unknown content identity never deduplicates; different content
+// produces a different fingerprint even with identical status and numstat.
+// ---------------------------------------------------------------------------
+
+{
+  const status = " M src/auth/check.js\0";
+  const numstat = "1\t1\tsrc/auth/check.js\0";
+  const fpA = computeWorktreeFingerprint(status, numstat, [], {
+    contentIdentities: [{ path: "src/auth/check.js", identity: "sha256:aa" }],
+  });
+  const fpB = computeWorktreeFingerprint(status, numstat, [], {
+    contentIdentities: [{ path: "src/auth/check.js", identity: "sha256:bb" }],
+  });
+  assert.ok(fpA && fpB);
+  assert.notEqual(fpA, fpB);
+  assert.notEqual(
+    fpA,
+    computeWorktreeFingerprint(status, numstat, [], {
+      stagedRaw: ":100644 100644 aaaa bbbb M\0src/auth/check.js\0",
+      contentIdentities: [{ path: "src/auth/check.js", identity: "sha256:aa" }],
+    }),
+    "staged blob ids are part of the fingerprint",
+  );
+  assert.equal(
+    computeWorktreeFingerprint(status, numstat, [], {
+      contentIdentities: [{ path: "src/auth/check.js", identity: null }],
+    }),
+    "",
+    "unknown content identity must disable dedup",
+  );
+  assert.equal(shouldSuppressDuplicateGate("/nonexistent/state.json", "", ROUTES.SECURITY), false);
+}
+
+// ---------------------------------------------------------------------------
+// Porcelain keeps Git's original path for filesystem access.
+// ---------------------------------------------------------------------------
+
+assert.deepEqual(parsePorcelainZ("?? docs\\guide.md\0"), [
+  { path: "docs/guide.md", status: "??", untracked: true, rawPath: "docs\\guide.md" },
+]);
+assert.equal(parsePorcelainZ(" M docs/guide.md\0")[0].rawPath, undefined);
+
+// ---------------------------------------------------------------------------
+// Token data files the permissions deny also take the blocking security route.
+// ---------------------------------------------------------------------------
+
+for (const p of [".token", "config/.token", "keys/api.token", "config/github-token.yml", "config/client-secret.ini", "config/db-credentials.conf"]) {
+  assert.equal(isSecurityPath(p), true, `expected security path: ${p}`);
+  assert.equal(_route([_rec(p, { added: 1, deleted: 0 })]), ROUTES.SECURITY, `expected security route: ${p}`);
+}
+for (const p of ["src/lexer/tokenizer.ts", "src/styles/design-tokens.css"]) {
+  assert.equal(isSecurityPath(p), false, `expected non-security path: ${p}`);
 }
 
 console.log("stop-review-gate self-test passed");

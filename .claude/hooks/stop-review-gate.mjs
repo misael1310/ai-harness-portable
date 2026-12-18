@@ -20,6 +20,7 @@ export const CHEAP_MAX_LINES = 150;
 export const ARCH_MIN_FILES = 11;
 export const ARCH_MIN_LINES = 501;
 export const UNTRACKED_MAX_BYTES = 256 * 1024;
+export const CONTENT_HASH_MAX_BYTES = 8 * 1024 * 1024;
 
 const GIT_RENAME_THRESHOLD = "50%";
 const GIT_RENAME_LIMIT = 1000;
@@ -94,6 +95,9 @@ export const SECURITY_GLOBS = Object.freeze([
   "**/*secret*.yaml",
   "**/*secret*.toml",
   "**/*secret*.env",
+  "**/*secret*.ini",
+  "**/*secret*.cfg",
+  "**/*secret*.conf",
   "**/*secret*.txt",
   "**/credential-store*",
   "**/credential/**",
@@ -102,9 +106,26 @@ export const SECURITY_GLOBS = Object.freeze([
   "**/*credential*.json",
   "**/*credential*.yml",
   "**/*credential*.yaml",
+  "**/*credential*.toml",
+  "**/*credential*.env",
+  "**/*credential*.ini",
+  "**/*credential*.cfg",
+  "**/*credential*.conf",
   "**/*credential*.txt",
+  // Token data files: keep in step with the token deny rules in .claude/settings.json
+  // and opencode.json, so a file the permissions treat as a secret also gets the
+  // blocking security route when it changes outside the agent's tools.
   "**/*token*.json",
+  "**/*token*.yml",
+  "**/*token*.yaml",
+  "**/*token*.toml",
+  "**/*token*.env",
+  "**/*token*.ini",
+  "**/*token*.cfg",
+  "**/*token*.conf",
   "**/*token*.txt",
+  "**/*.token",
+  "**/.token",
   "**/secrets/**",
   "**/credentials/**",
   "**/Dockerfile*",
@@ -294,7 +315,11 @@ export function parsePorcelainZ(raw) {
 
     const status = entry.slice(0, PORCELAIN_STATUS_WIDTH);
     const [indexStatus, worktreeStatus] = status;
-    const filePath = normalizePath(entry.slice(PORCELAIN_PATH_OFFSET));
+    // `path` is normalized for route classification only. Filesystem operations must
+    // use Git's original name: on POSIX `docs\guide.md` and `docs/guide.md` differ.
+    const gitPath = entry.slice(PORCELAIN_PATH_OFFSET);
+    const filePath = normalizePath(gitPath);
+    const rawPathField = gitPath !== filePath ? { rawPath: gitPath } : {};
     if (!filePath) {
       throw new Error(`malformed porcelain record: missing path in ${JSON.stringify(entry)}`);
     }
@@ -310,13 +335,14 @@ export function parsePorcelainZ(raw) {
           `malformed porcelain rename/copy record: missing old path for ${JSON.stringify(entry)}`,
         );
       }
-      changes.push({ path: filePath, oldPath, status, untracked: false });
+      changes.push({ path: filePath, oldPath, status, untracked: false, ...rawPathField });
       i += 1;
     } else {
       changes.push({
         path: filePath,
         status,
         untracked: status === "??",
+        ...rawPathField,
       });
     }
     i += 1;
@@ -702,15 +728,55 @@ export function measureUntrackedFile(repoRoot, relPath) {
   }
 }
 
-export function computeWorktreeFingerprint(statusRaw, numstatRaw, untrackedMeasurements = []) {
+// Content identity of one changed path in the worktree, for duplicate-gate detection.
+// Returns "missing" for a deleted path, "link:<target>" for a symlink, "sha256:<hex>" for a
+// regular file, or null when the content cannot be identified safely (too large, not a
+// regular file, unreadable, or outside the repository). Callers must not suppress the
+// gate when any identity is null.
+export function hashWorktreeContent(repoRoot, relPath) {
+  const resolvedRoot = path.resolve(repoRoot);
+  const absPath = path.resolve(resolvedRoot, relPath);
+  if (!_isInsidePath(resolvedRoot, absPath)) return null;
+  try {
+    const st = fs.lstatSync(absPath);
+    if (st.isSymbolicLink()) return `link:${fs.readlinkSync(absPath)}`;
+    if (!st.isFile() || st.size > CONTENT_HASH_MAX_BYTES) return null;
+    const realRoot = _realPathOrResolved(resolvedRoot);
+    const realFile = fs.realpathSync(absPath);
+    if (!_isInsidePath(realRoot, realFile)) return null;
+    return `sha256:${createHash("sha256").update(fs.readFileSync(realFile)).digest("hex")}`;
+  } catch (err) {
+    return err?.code === "ENOENT" ? "missing" : null;
+  }
+}
+
+// `stagedRaw` is `git diff --cached --raw -z --no-abbrev HEAD` (index blob ids), and
+// `contentIdentities` holds `{ path, identity }` from `hashWorktreeContent` for every
+// changed path. Status and numstat alone are not enough: two different edits to the
+// same line produce identical status and line counts. Returns "" (never suppress)
+// when any content identity is unknown.
+export function computeWorktreeFingerprint(
+  statusRaw,
+  numstatRaw,
+  untrackedMeasurements = [],
+  { stagedRaw = "", contentIdentities = [] } = {},
+) {
+  if (contentIdentities.some((c) => !c.identity)) return "";
   const h = createHash("sha256");
   h.update(String(statusRaw || ""));
   h.update("\0---\0");
   h.update(String(numstatRaw || ""));
   h.update("\0---\0");
+  h.update(String(stagedRaw || ""));
+  h.update("\0---\0");
   const sorted = [...untrackedMeasurements].sort((a, b) => a.path.localeCompare(b.path));
   for (const m of sorted) {
     h.update(`${m.path}:${m.size}:${m.mtimeMs}:${m.added}:${m.binary}\0`);
+  }
+  h.update("\0---\0");
+  const identities = [...contentIdentities].sort((a, b) => a.path.localeCompare(b.path));
+  for (const c of identities) {
+    h.update(`${c.path}\0${c.identity}\0`);
   }
   return h.digest("hex");
 }
@@ -763,11 +829,15 @@ export function collectGitRoute() {
     "HEAD",
     "--",
   ]);
+  const stagedRaw = _git(["diff", "--cached", "--raw", "-z", "--no-abbrev", "HEAD", "--"]);
   const statusChanges = parsePorcelainZ(statusRaw);
   const untrackedMeasurements = [];
+  const contentIdentities = [];
   for (const change of statusChanges) {
+    const fsPath = change.rawPath ?? change.path;
+    contentIdentities.push({ path: fsPath, identity: hashWorktreeContent(REPO_ROOT, fsPath) });
     if (change.untracked) {
-      const m = measureUntrackedFile(REPO_ROOT, change.path);
+      const m = measureUntrackedFile(REPO_ROOT, fsPath);
       change.added = m.added;
       change.deleted = m.deleted;
       change.binary = m.binary;
@@ -785,7 +855,10 @@ export function collectGitRoute() {
       .map((file) => file.split("/")[0]),
   );
   const result = classifyRoute(records, { trackedTopLevelDirs });
-  const fingerprint = computeWorktreeFingerprint(statusRaw, numstatRaw, untrackedMeasurements);
+  const fingerprint = computeWorktreeFingerprint(statusRaw, numstatRaw, untrackedMeasurements, {
+    stagedRaw,
+    contentIdentities,
+  });
   return { ...result, fingerprint };
 }
 
@@ -868,6 +941,7 @@ async function main() {
   const stateFilePath = sessionKey ? _gateStateFilePath(REPO_ROOT, sessionKey) : "";
 
   let output;
+  let pendingRecord = null;
   try {
     const result = collectGitRoute();
     if (stateFilePath && shouldSuppressDuplicateGate(stateFilePath, result.fingerprint, result.route)) {
@@ -875,13 +949,22 @@ async function main() {
     }
     output = hookOutputForRoute(result);
     if (stateFilePath) {
-      recordGateFingerprint(stateFilePath, result.fingerprint, result.route);
+      pendingRecord = () => recordGateFingerprint(stateFilePath, result.fingerprint, result.route);
     }
   } catch {
     output = hookOutputForRoute(_fullGateFallback());
   }
 
-  if (output) process.stdout.write(`${output}\n`);
+  // Persist the dedup record only after the output has been handed to stdout. If the
+  // process dies before that, the next Stop re-emits the gate instead of suppressing a
+  // block that Claude Code never received.
+  if (output) {
+    process.stdout.write(`${output}\n`, (err) => {
+      if (!err && pendingRecord) pendingRecord();
+    });
+  } else if (pendingRecord) {
+    pendingRecord();
+  }
 }
 
 function _fullGateFallback() {

@@ -276,7 +276,10 @@ this reversal there — it is a deliberate scope narrowing, not an oversight.
 with `decision: "block"` for any hard-floor route, exits cleanly when
 `stop_hook_active` is `true`, and deduplicates identical unchanged dirty worktree
 fingerprints within the same session so an uncommitted clean-review worktree does
-not loop across turns. Hook output uses fixed route labels, reviewer names, and
+not loop across turns. The fingerprint covers status, line counts, staged blob ids
+and a content hash of every changed file, so a new edit with the same line counts
+still re-fires the gate; when a file's content cannot be identified, the gate is
+never suppressed. Hook output uses fixed route labels, reviewer names, and
 counts only; it never echoes raw changed paths or diff text.
 
 **OpenCode/Cursor floor.** OpenCode has no Stop hook configured here. Cursor

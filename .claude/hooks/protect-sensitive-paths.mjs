@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 /**
- * PreToolUse hook (matcher: Edit|Write|MultiEdit|NotebookEdit).
+ * PreToolUse hook (matcher: Read|Edit|Write|MultiEdit|NotebookEdit).
  *
- * Defense-in-depth for security-sensitive files. Normalizes Windows backslashes and
- * collapses `.`/`..` traversal segments before matching, so `foo/../.env` cannot evade
- * detection, while avoiding false-positive blocks on ordinary source/style/doc files such
- * as `design-tokens.css` or `tokenizer.ts`.
+ * Defense-in-depth for security-sensitive files. Reads are checked against the secret
+ * rules only; edits are also denied for `.git/`, `.github/` and lockfiles. Normalizes
+ * Windows backslashes and collapses `.`/`..` traversal segments before matching, so
+ * `foo/../.env` cannot evade detection, while avoiding false-positive blocks on ordinary
+ * source/style/doc files such as `design-tokens.css` or `tokenizer.ts`.
  */
 
 import path from "node:path";
 import { stdin } from "node:process";
 import { fileURLToPath } from "node:url";
 
-const ALWAYS_DENY_RE = [
+// Secret material: denied for reads and edits.
+const SECRET_DENY_RE = [
   /(^|\/)\.env(\.|$)/i,
   /\.pem$/i,
   /\.key$/i,
@@ -23,6 +25,10 @@ const ALWAYS_DENY_RE = [
   /(^|\/)\.(aws|gcp|azure)\//i,
   /(^|\/)\.(npmrc|yarnrc|pnpmrc)$/i,
   /(^|\/)(secrets|credentials)\//i,
+];
+
+// Not secret, but must not be edited by the agent. Reading these stays allowed.
+const EDIT_ONLY_DENY_RE = [
   /(^|\/)\.git(\/|$)/i,
   /(^|\/)\.github(\/|$)/i,
   /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/i,
@@ -39,7 +45,9 @@ const SENSITIVE_ASK_RE = [
   /(^|\/)\.claude\/hooks\//i,
 ];
 
-const SUPPORTED_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const READ_TOOLS = new Set(["Read"]);
+export const OPERATIONS = Object.freeze({ EDIT: "edit", READ: "read" });
 
 async function _readStdin() {
   const chunks = [];
@@ -66,11 +74,12 @@ function _isSecretNamedDataFile(normalizedPath) {
   return SECRET_DATA_EXT_RE.test(base);
 }
 
-export function classifyPath(filePath) {
+export function classifyPath(filePath, operation = OPERATIONS.EDIT) {
   const normalized = normalizeTargetPath(filePath);
   if (!normalized) return { decision: "allow", reason: null };
+  const isEdit = operation !== OPERATIONS.READ;
 
-  for (const re of ALWAYS_DENY_RE) {
+  for (const re of isEdit ? [...SECRET_DENY_RE, ...EDIT_ONLY_DENY_RE] : SECRET_DENY_RE) {
     if (re.test(normalized)) {
       return { decision: "deny", reason: `matched /${re.source}/` };
     }
@@ -79,6 +88,8 @@ export function classifyPath(filePath) {
   if (_isSecretNamedDataFile(normalized)) {
     return { decision: "deny", reason: "matched secret/credential/token data file policy" };
   }
+
+  if (!isEdit) return { decision: "allow", reason: null };
 
   for (const re of SENSITIVE_ASK_RE) {
     if (re.test(normalized)) {
@@ -109,13 +120,19 @@ async function main() {
     payload = JSON.parse(raw);
   } catch {
     _emitDeny(
-      "Edit/Write blocked by .claude/hooks/protect-sensitive-paths.mjs: malformed hook JSON payload (fail-closed).",
+      "Tool call blocked by .claude/hooks/protect-sensitive-paths.mjs: malformed hook JSON payload (fail-closed).",
     );
     process.exit(0);
   }
 
   const toolName = payload.tool_name ?? payload.toolName ?? "";
-  if (!SUPPORTED_TOOLS.has(toolName)) process.exit(0);
+  const operation = READ_TOOLS.has(toolName)
+    ? OPERATIONS.READ
+    : EDIT_TOOLS.has(toolName)
+      ? OPERATIONS.EDIT
+      : null;
+  if (!operation) process.exit(0);
+  const verb = operation === OPERATIONS.READ ? "Read" : "Edit/Write";
 
   const filePath =
     payload.tool_input?.file_path ??
@@ -126,10 +143,10 @@ async function main() {
     "";
   if (!filePath) process.exit(0);
 
-  const result = classifyPath(filePath);
+  const result = classifyPath(filePath, operation);
   if (result.decision === "deny") {
     _emitDeny(
-      `Edit/Write to ${filePath} blocked by .claude/hooks/protect-sensitive-paths.mjs (${result.reason}). See .ai/SECURITY_RULES.md.`,
+      `${verb} of ${filePath} blocked by .claude/hooks/protect-sensitive-paths.mjs (${result.reason}). See .ai/SECURITY_RULES.md.`,
     );
     process.exit(0);
   }

@@ -15,6 +15,7 @@ import {
   _safeExecEnv,
   buildChangeRecords,
   classifyRoute,
+  computeWorktreeFingerprint,
   filterPathEntries,
   hookOutputForRoute,
   isCheapPath,
@@ -23,8 +24,11 @@ import {
   isSecurityPath,
   isSkipAllowlisted,
   isTestPath,
+  measureUntrackedFile,
   parseNumstatZ,
   parsePorcelainZ,
+  recordGateFingerprint,
+  shouldSuppressDuplicateGate,
 } from "./stop-review-gate.mjs";
 
 const HOOK_OUTPUT_MAX_CHARS = 10000;
@@ -225,8 +229,28 @@ for (const p of [
   assert.equal(isHarnessPath(p), false, `security path must not be harness: ${p}`);
 }
 
-for (const p of ["db/migrations/0001_init.sql", "scripts/seed.ts", "app/schema.prisma", "src/orders-sync.ts", "src/import-users.ts", "src/export-report.ts", "db/rls/policy.sql", "policies/tenant.sql"]) {
+for (const p of ["db/migrations/0001_init.sql", "scripts/seed.ts", "app/schema.prisma", "src/orders-sync.ts", "src/data-import/users.ts", "src/data-export/report.ts", "db/rls/policy.sql", "policies/tenant.sql"]) {
   assert.equal(isDataIntegrityPath(p), true, `expected data-integrity: ${p}`);
+}
+
+for (const p of [
+  "src/utils/importUtils.js",
+  "src/utils/asyncHelper.js",
+  "src/hooks/useAsync.ts",
+  "src/components/exportButton.tsx",
+  "src/forms/userFormSchema.ts",
+]) {
+  assert.equal(isDataIntegrityPath(p), false, `false-positive data-integrity: ${p}`);
+}
+
+for (const p of [
+  "src/styles/design-tokens.css",
+  "src/styles/tokens/colors.css",
+  "src/lexer/tokenizer.ts",
+  "src/components/TokenBadge.tsx",
+  "docs/secret-management-guide.md",
+]) {
+  assert.equal(isSecurityPath(p), false, `false-positive security: ${p}`);
 }
 
 for (const p of ["src/foo.test.ts", "src/foo.spec.ts", "__tests__/foo.ts", "test/foo.ts", "tests/foo.ts", "jest.config.js", "vitest.config.ts", "playwright.config.ts"]) {
@@ -733,6 +757,42 @@ assert.equal(ARCH_MIN_LINES, 501);
     const pinnedRenameOut = runHookIn(tmpRepo);
     assert.match(pinnedRenameOut, /targeted_security/);
     assert.match(pinnedRenameOut, /files=1(?:\D|$)/, "one rename pair must count as one file");
+
+    // Clean repo, then test untracked small text file measurement + per-session dedup.
+    git("reset", "-q", "--hard");
+    fs.mkdirSync(path.join(tmpRepo, "src", "utils"), { recursive: true });
+    fs.writeFileSync(path.join(tmpRepo, "src", "utils", "hello.js"), "export const x = 1;\n");
+    const runHookPayload = (payload) =>
+      execFileSync(process.execPath, [hookPath], {
+        encoding: "utf8",
+        input: JSON.stringify(payload),
+        env: { ...process.env, CLAUDE_PROJECT_DIR: tmpRepo },
+      }).trim();
+
+    const untrackedOut = runHookPayload({ session_id: "sess-untracked", stop_hook_active: false });
+    assert.match(untrackedOut, /standard_review/, "1-line untracked JS file should route standard_review, not full_gate");
+    assert.doesNotMatch(untrackedOut, /"decision":"block"/);
+
+    // Repeating with the exact same unchanged dirty worktree in the same session must suppress duplicate firing.
+    const repeatOut = runHookPayload({ session_id: "sess-untracked", stop_hook_active: false });
+    assert.equal(repeatOut, "", "unchanged dirty tree in same session must not re-fire gate");
+
+    // Editing the untracked file changes its worktree fingerprint and re-arms the gate.
+    fs.appendFileSync(path.join(tmpRepo, "src", "utils", "hello.js"), "export const y = 2;\n");
+    const editedAgainOut = runHookPayload({ session_id: "sess-untracked", stop_hook_active: false });
+    assert.match(editedAgainOut, /standard_review/, "new edit in same session must fire gate again");
+
+    // Binary untracked file inside an existing tracked directory must still fail closed to full_gate.
+    fs.writeFileSync(path.join(tmpRepo, "src", "blob.bin"), Buffer.from([0, 1, 2, 0, 3]));
+    const binaryUntrackedOut = runHookPayload({ session_id: "sess-binary", stop_hook_active: false });
+    assert.match(binaryUntrackedOut, /"decision":"block"/);
+    assert.match(binaryUntrackedOut, /full_gate/);
+
+    // Direct unit check on measureUntrackedFile & dedup helpers.
+    const measured = measureUntrackedFile(tmpRepo, "src/utils/hello.js");
+    assert.equal(measured.added, 2);
+    assert.equal(measured.binary, false);
+    assert.equal(measureUntrackedFile(tmpRepo, "../outside.txt").added, null);
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
   }

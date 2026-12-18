@@ -7,6 +7,7 @@
  * review execution.
  */
 
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { stdin } from "node:process";
@@ -18,6 +19,7 @@ export const CHEAP_MAX_FILES = 3;
 export const CHEAP_MAX_LINES = 150;
 export const ARCH_MIN_FILES = 11;
 export const ARCH_MIN_LINES = 501;
+export const UNTRACKED_MAX_BYTES = 256 * 1024;
 
 const GIT_RENAME_THRESHOLD = "50%";
 const GIT_RENAME_LIMIT = 1000;
@@ -73,12 +75,36 @@ export const SECURITY_GLOBS = Object.freeze([
   "**/.env.*",
   "**/*.pem",
   "**/*.key",
-  "**/*token*",
-  "**/*token*/**",
-  "**/*secret*",
-  "**/*secret*/**",
-  "**/*credential*",
-  "**/*credential*/**",
+  "**/jwt*",
+  "**/oauth*",
+  "**/*auth*token*",
+  "**/*access*token*",
+  "**/*refresh*token*",
+  "**/*session*token*",
+  "**/token-store*",
+  "**/token/**",
+  "**/secret-store*",
+  "**/secret/**",
+  "**/*-secret*",
+  "**/*_secret*",
+  "**/*.secret",
+  "**/*.secret.*",
+  "**/*secret*.json",
+  "**/*secret*.yml",
+  "**/*secret*.yaml",
+  "**/*secret*.toml",
+  "**/*secret*.env",
+  "**/*secret*.txt",
+  "**/credential-store*",
+  "**/credential/**",
+  "**/*-credential*",
+  "**/*_credential*",
+  "**/*credential*.json",
+  "**/*credential*.yml",
+  "**/*credential*.yaml",
+  "**/*credential*.txt",
+  "**/*token*.json",
+  "**/*token*.txt",
   "**/secrets/**",
   "**/credentials/**",
   "**/Dockerfile*",
@@ -109,12 +135,34 @@ const HARNESS_EXACT = Object.freeze([
 
 const DATA_INTEGRITY_GLOBS = Object.freeze([
   "**/migrations/**",
+  "**/*-migration*",
+  "**/*_migration*",
   "**/*.sql",
-  "**/*schema*",
-  "**/seed*",
-  "**/*sync*",
-  "**/*import*",
-  "**/*export*",
+  "**/*.prisma",
+  "**/prisma/**",
+  "**/drizzle/**",
+  "**/db/**",
+  "**/database/**",
+  "**/db/schema*",
+  "**/schemas/db/**",
+  "**/seeds/**",
+  "**/seeders/**",
+  "**/seed.*",
+  "**/*.seed.*",
+  "**/etl/**",
+  "**/data-import/**",
+  "**/data-export/**",
+  "**/data-sync/**",
+  "**/db-sync/**",
+  "**/data-import*",
+  "**/data-export*",
+  "**/import-data*",
+  "**/export-data*",
+  "**/db-import*",
+  "**/db-export*",
+  "**/sync-db*",
+  "**/*-sync.*",
+  "**/*_sync.*",
   "**/rls/**",
   "**/policies/**",
 ]);
@@ -363,11 +411,15 @@ export function buildChangeRecords(statusChanges, numstatRecords) {
     const key = [...paths].sort().join("\0");
     if (trackedRecords.has(key) || seen.has(key)) continue;
     seen.add(key);
+    const hasMeasuredLines =
+      typeof change.added === "number" &&
+      Number.isSafeInteger(change.added) &&
+      !change.binary;
     records.push({
       paths,
-      added: null,
-      deleted: null,
-      binary: false,
+      added: hasMeasuredLines ? change.added : null,
+      deleted: hasMeasuredLines ? (change.deleted ?? 0) : null,
+      binary: Boolean(change.binary),
       untracked: change.untracked,
     });
   }
@@ -621,29 +673,108 @@ export function _safeExecEnv(baseEnv = process.env) {
   return env;
 }
 
+// Safely count lines of a regular, non-symlink, <= UNTRACKED_MAX_BYTES UTF-8
+// untracked file inside repoRoot. Returns { added: null, deleted: null, binary }
+// whenever the size cannot be safely bounded (symlinks, >256 KB, NUL bytes,
+// missing/unreadable, or path escape), preserving fail-closed behavior.
+export function measureUntrackedFile(repoRoot, relPath) {
+  const unknown = { added: null, deleted: null, binary: false, size: null, mtimeMs: null };
+  const resolvedRoot = path.resolve(repoRoot);
+  const absPath = path.resolve(resolvedRoot, relPath);
+  if (!_isInsidePath(resolvedRoot, absPath)) return unknown;
+  try {
+    const st = fs.lstatSync(absPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > UNTRACKED_MAX_BYTES) return unknown;
+    const realRoot = _realPathOrResolved(resolvedRoot);
+    const realFile = fs.realpathSync(absPath);
+    if (!_isInsidePath(realRoot, realFile)) return unknown;
+    const buf = fs.readFileSync(realFile);
+    if (buf.includes(0)) {
+      return { added: null, deleted: null, binary: true, size: st.size, mtimeMs: st.mtimeMs };
+    }
+    if (buf.length === 0) {
+      return { added: 0, deleted: 0, binary: false, size: 0, mtimeMs: st.mtimeMs };
+    }
+    const lines = buf.toString("utf8").replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").length;
+    return { added: lines, deleted: 0, binary: false, size: st.size, mtimeMs: st.mtimeMs };
+  } catch {
+    return unknown;
+  }
+}
+
+export function computeWorktreeFingerprint(statusRaw, numstatRaw, untrackedMeasurements = []) {
+  const h = createHash("sha256");
+  h.update(String(statusRaw || ""));
+  h.update("\0---\0");
+  h.update(String(numstatRaw || ""));
+  h.update("\0---\0");
+  const sorted = [...untrackedMeasurements].sort((a, b) => a.path.localeCompare(b.path));
+  for (const m of sorted) {
+    h.update(`${m.path}:${m.size}:${m.mtimeMs}:${m.added}:${m.binary}\0`);
+  }
+  return h.digest("hex");
+}
+
+function _gateStateFilePath(repoRoot, sessionKey) {
+  const keyHash = createHash("sha256")
+    .update(`${_realPathOrResolved(repoRoot)}\0${sessionKey}`)
+    .digest("hex")
+    .slice(0, 24);
+  return path.join(os.tmpdir(), "ai-harness-stop-gate", `${keyHash}.json`);
+}
+
+export function shouldSuppressDuplicateGate(stateFilePath, fingerprint, route) {
+  if (!stateFilePath || !fingerprint || !route || route === ROUTES.NONE) return false;
+  try {
+    const raw = fs.readFileSync(stateFilePath, "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed?.fingerprint === fingerprint && parsed?.route === route;
+  } catch {
+    return false;
+  }
+}
+
+export function recordGateFingerprint(stateFilePath, fingerprint, route) {
+  if (!stateFilePath || !fingerprint) return;
+  try {
+    fs.mkdirSync(path.dirname(stateFilePath), { recursive: true });
+    fs.writeFileSync(stateFilePath, JSON.stringify({ fingerprint, route, ts: Date.now() }));
+  } catch {
+    // Non-fatal: failing to persist dedup state just falls back to normal gating.
+  }
+}
+
 export function collectGitRoute() {
-  const statusChanges = parsePorcelainZ(
-    _git([
-      ...GIT_RENAME_CONFIG,
-      "status",
-      "--porcelain=v1",
-      "-z",
-      "-uall",
-      `--find-renames=${GIT_RENAME_THRESHOLD}`,
-    ]),
-  );
-  const numstatRecords = parseNumstatZ(
-    _git([
-      ...GIT_RENAME_CONFIG,
-      "diff",
-      "--numstat",
-      "-z",
-      `--find-renames=${GIT_RENAME_THRESHOLD}`,
-      `--find-copies=${GIT_RENAME_THRESHOLD}`,
-      "HEAD",
-      "--",
-    ]),
-  );
+  const statusRaw = _git([
+    ...GIT_RENAME_CONFIG,
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "-uall",
+    `--find-renames=${GIT_RENAME_THRESHOLD}`,
+  ]);
+  const numstatRaw = _git([
+    ...GIT_RENAME_CONFIG,
+    "diff",
+    "--numstat",
+    "-z",
+    `--find-renames=${GIT_RENAME_THRESHOLD}`,
+    `--find-copies=${GIT_RENAME_THRESHOLD}`,
+    "HEAD",
+    "--",
+  ]);
+  const statusChanges = parsePorcelainZ(statusRaw);
+  const untrackedMeasurements = [];
+  for (const change of statusChanges) {
+    if (change.untracked) {
+      const m = measureUntrackedFile(REPO_ROOT, change.path);
+      change.added = m.added;
+      change.deleted = m.deleted;
+      change.binary = m.binary;
+      untrackedMeasurements.push({ path: change.path, ...m });
+    }
+  }
+  const numstatRecords = parseNumstatZ(numstatRaw);
   const records = buildChangeRecords(statusChanges, numstatRecords);
   // Top-level dirs come from the HEAD tree, not the index (`ls-files`), so a
   // staged-but-uncommitted new module still registers as a new boundary.
@@ -653,7 +784,9 @@ export function collectGitRoute() {
       .filter((file) => file.includes("/"))
       .map((file) => file.split("/")[0]),
   );
-  return classifyRoute(records, { trackedTopLevelDirs });
+  const result = classifyRoute(records, { trackedTopLevelDirs });
+  const fingerprint = computeWorktreeFingerprint(statusRaw, numstatRaw, untrackedMeasurements);
+  return { ...result, fingerprint };
 }
 
 function _countsText(counts) {
@@ -720,19 +853,30 @@ async function _readStdin(timeoutMs = STDIN_TIMEOUT_MS) {
 }
 
 async function main() {
+  let sessionKey = "";
   const raw = await _readStdin();
   if (raw.trim()) {
     try {
       const payload = JSON.parse(raw);
       if (payload.stop_hook_active === true) process.exit(0);
+      sessionKey = String(payload.session_id || payload.transcript_path || "").trim();
     } catch {
       // Malformed hook input should not suppress the deterministic review floor.
     }
   }
 
+  const stateFilePath = sessionKey ? _gateStateFilePath(REPO_ROOT, sessionKey) : "";
+
   let output;
   try {
-    output = hookOutputForRoute(collectGitRoute());
+    const result = collectGitRoute();
+    if (stateFilePath && shouldSuppressDuplicateGate(stateFilePath, result.fingerprint, result.route)) {
+      process.exit(0);
+    }
+    output = hookOutputForRoute(result);
+    if (stateFilePath) {
+      recordGateFingerprint(stateFilePath, result.fingerprint, result.route);
+    }
   } catch {
     output = hookOutputForRoute(_fullGateFallback());
   }

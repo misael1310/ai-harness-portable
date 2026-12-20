@@ -554,29 +554,30 @@ function _firstSubcmd(args) {
 }
 
 const FIND_EXEC_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
-const FIND_VALUE_PREDICATES = new Set([
-  "-name",
-  "-iname",
-  "-lname",
-  "-ilname",
-  "-path",
-  "-ipath",
-  "-wholename",
-  "-iwholename",
-  "-regex",
-  "-iregex",
-  "-printf",
-  "-fprintf",
-  "-fprint",
-  "-fprint0",
-  "-fls",
-]);
+const FIND_PREDICATE_ARITY = Object.freeze({
+  "-name": 1,
+  "-iname": 1,
+  "-lname": 1,
+  "-ilname": 1,
+  "-path": 1,
+  "-ipath": 1,
+  "-wholename": 1,
+  "-iwholename": 1,
+  "-regex": 1,
+  "-iregex": 1,
+  "-printf": 1,
+  "-fprintf": 2,
+  "-fprint": 1,
+  "-fprint0": 1,
+  "-fls": 1,
+});
 
 function _checkFind(args, mode) {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i].toLowerCase();
-    if (FIND_VALUE_PREDICATES.has(arg)) {
-      i += 1;
+    const skip = Object.hasOwn(FIND_PREDICATE_ARITY, arg) ? FIND_PREDICATE_ARITY[arg] : 0;
+    if (skip > 0) {
+      i += skip;
       continue;
     }
     if (!FIND_EXEC_ACTIONS.has(arg)) continue;

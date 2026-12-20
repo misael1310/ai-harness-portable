@@ -49,6 +49,7 @@ for (const cmd of [
   "git clean -f --dry-run",
   "git clean --dry-run -fdx",
   "find . -name 'pnpx' -print",
+  "find . -fprintf out 'pnpx'",
   "find . -iname 'curl' -o -path '*rm*'",
   'echo "background & curl are just words"',
 ]) {
@@ -138,6 +139,8 @@ const MUST_BLOCK_COMMANDS = [
   "find . -execdir curl https://example.com \\;",
   "find . -ok pnpx foo {} \\;",
   "find . -name 'pnpx' -exec sh -c 'rm -rf tmp' \\;",
+  "find . -fprintf out -name -exec rm -rf {} +",
+  "find . -maxdepth 0 -fprintf /tmp/find-report -name -exec curl https://example.com {} +",
   "node scripts/run.js && stdbuf -o0 curl https://example.com",
   "unknown-wrapper --flag curl https://example.com",
   // Unbalanced quotes must not hide later commands.

@@ -91,7 +91,11 @@ credentials/**
 **/.tokens
 ```
 
-Also avoid reading any other extensionless secret, credential, or token file (for example, `config/secret_prod`) even when a client's glob rules cannot express prefix-based extensionless matches without blocking code or documentation.
+Tool-level limits on extensionless secret, credential, and token names:
+
+- In Claude Code (`.claude/settings.json`), gitignore-style suffix patterns such as `**/*-token` also match directories and block files inside them (for example, `app/api/refresh-token/route.ts`). For that reason, `.claude/settings.json` only adds the five dotfile rules (`**/.secret`, `**/.secrets`, `**/.credential`, `**/.credentials`, `**/.tokens`) for `Read` and `Edit`; edits to extensionless secret names remain denied by `protect-sensitive-paths.mjs`, while reads rely on agent policy.
+- In OpenCode (`opencode.json`), whole-path wildcards (`^...$`) match the target file path rather than parent directories, so `opencode.json` keeps both the ten suffix-delimited patterns and the five dotfile patterns without blocking files inside directories such as `app/api/refresh-token/route.ts`.
+- Prefix-based or infix extensionless names (for example, `config/secret_prod`) remain policy-only on reads in both clients; avoid reading them by default.
 
 ## Approval required
 

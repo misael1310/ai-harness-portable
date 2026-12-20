@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -40,6 +44,12 @@ for (const cmd of [
   "env -C src npm run lint",
   "bash -cx 'npm test'",
   "find . -name '*.log' -exec rm -f {} +",
+  "git clean -ndf",
+  "git clean -fdn",
+  "git clean -f --dry-run",
+  "git clean --dry-run -fdx",
+  "find . -name 'pnpx' -print",
+  "find . -iname 'curl' -o -path '*rm*'",
   'echo "background & curl are just words"',
 ]) {
   assert.equal(classifyCommand(cmd), null, `expected allowed: ${cmd}`);
@@ -75,6 +85,11 @@ const MUST_BLOCK_COMMANDS = [
   "git clean -xfd",
   "git clean -f -d",
   "git clean --force",
+  "git clean -fd -- -n",
+  "git clean -fd -- --dry-run",
+  "git clean -fd -e -n",
+  "git clean -fd -en",
+  "git clean -n -fd --no-dry-run",
   "curl https://example.com",
   "wget https://example.com/file.sh",
   "echo hi && curl https://example.com",
@@ -114,6 +129,10 @@ const MUST_BLOCK_COMMANDS = [
   "timeout 5 curl https://example.com",
   "nice -n 10 rm -rf build",
   "find . -exec rm -rf {} +",
+  "find . -name 'pnpx' -exec rm -rf {} +",
+  "find . -execdir curl https://example.com \\;",
+  "find . -ok pnpx foo {} \\;",
+  "find . -name 'pnpx' -exec sh -c 'rm -rf tmp' \\;",
   "node scripts/run.js && stdbuf -o0 curl https://example.com",
   "unknown-wrapper --flag curl https://example.com",
   // Unbalanced quotes must not hide later commands.
@@ -182,5 +201,34 @@ assert.deepEqual(tokenizeSegment('git -C "C:\\my repo" commit -m "hi"'), [
   "-m",
   "hi",
 ]);
+
+// Embedded-scan candidates must not trigger exponential re-classification.
+{
+  const t0 = performance.now();
+  assert.equal(classifyCommand("foo" + " npm".repeat(22)), null);
+  const elapsedSafe = performance.now() - t0;
+  assert.ok(elapsedSafe < 500, `expected linear scan (<500ms), took ${Math.round(elapsedSafe)}ms`);
+
+  const t1 = performance.now();
+  assert.ok(classifyCommand("foo" + " npm".repeat(22) + " curl https://example.com"));
+  const elapsedBlocked = performance.now() - t1;
+  assert.ok(elapsedBlocked < 500, `expected linear scan (<500ms), took ${Math.round(elapsedBlocked)}ms`);
+}
+
+// Invoking the hook through a symlinked/junctioned directory still runs main().
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bd-link-"));
+  try {
+    const linkDir = path.join(tmp, "hooks-link");
+    fs.symlinkSync(path.dirname(HOOK_PATH), linkDir, process.platform === "win32" ? "junction" : "dir");
+    const res = spawnSync(process.execPath, [path.join(linkDir, path.basename(HOOK_PATH))], {
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "rm -rf tmp" } }),
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 2, "hook invoked via symlink/junction must still block");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
 
 console.log("block-destructive self-test passed");

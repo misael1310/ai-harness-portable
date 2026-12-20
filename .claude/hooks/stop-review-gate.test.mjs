@@ -938,4 +938,31 @@ for (const p of ["src/lexer/tokenizer.ts", "src/styles/design-tokens.css"]) {
   assert.equal(isSecurityPath(p), false, `expected non-security path: ${p}`);
 }
 
+// Invoking the hook through a symlinked/junctioned directory still runs main().
+{
+  const hookPath = fileURLToPath(new URL("./stop-review-gate.mjs", import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stop-review-gate-link-"));
+  try {
+    const linkDir = path.join(tmp, "hooks-link");
+    fs.symlinkSync(path.dirname(hookPath), linkDir, process.platform === "win32" ? "junction" : "dir");
+    const repo = path.join(tmp, "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    execFileSync("git", ["-C", repo, "config", "user.email", "test@example.com"]);
+    execFileSync("git", ["-C", repo, "config", "user.name", "Test"]);
+    fs.writeFileSync(path.join(repo, "a.js"), "1\n");
+    execFileSync("git", ["-C", repo, "add", "."]);
+    execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
+    fs.writeFileSync(path.join(repo, "a.js"), "2\n");
+    const out = execFileSync(process.execPath, [path.join(linkDir, path.basename(hookPath))], {
+      encoding: "utf8",
+      input: JSON.stringify({ session_id: "sess-link", stop_hook_active: false }),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: repo },
+    }).trim();
+    assert.notEqual(out, "", "hook invoked via symlink/junction must emit gate output");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 console.log("stop-review-gate self-test passed");

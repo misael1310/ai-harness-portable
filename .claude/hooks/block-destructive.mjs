@@ -14,6 +14,7 @@
  * when allowed or on empty stdin.
  */
 
+import fs from "node:fs";
 import path from "node:path";
 import { stdin } from "node:process";
 import { fileURLToPath } from "node:url";
@@ -477,13 +478,41 @@ function _checkGit(args) {
   }
 
   if (subcmd === "clean") {
-    for (const arg of subargs) {
+    let dryRun = false;
+    let forceHit = null;
+    for (let j = 0; j < subargs.length; j += 1) {
+      const arg = subargs[j];
+      if (arg === "--") break;
       const low = arg.toLowerCase();
-      if (low === "--force" || /^-[a-z]*f[a-z]*$/i.test(arg)) {
-        return `git clean ${arg}`;
+      if (low === "-e" || low === "--exclude") {
+        j += 1;
+        continue;
+      }
+      if (low.startsWith("--exclude=")) continue;
+      if (low === "--dry-run") {
+        dryRun = true;
+        continue;
+      }
+      if (low === "--no-dry-run") {
+        dryRun = false;
+        continue;
+      }
+      if (low === "--force") {
+        forceHit = forceHit || arg;
+        continue;
+      }
+      if (arg.startsWith("-") && !arg.startsWith("--")) {
+        // Stop before `e`: any characters after `-e` in a cluster are the exclude pattern.
+        const ePos = arg.indexOf("e", 1);
+        const flags = ePos >= 0 ? arg.slice(1, ePos) : arg.slice(1);
+        if (/^[a-z]+$/i.test(flags)) {
+          if (flags.includes("n")) dryRun = true;
+          if (/f/i.test(flags)) forceHit = forceHit || arg;
+        }
+        if (ePos === arg.length - 1) j += 1;
       }
     }
-    return null;
+    return forceHit && !dryRun ? `git clean ${forceHit}` : null;
   }
 
   return null;
@@ -536,22 +565,69 @@ function _firstSubcmd(args) {
   return null;
 }
 
-function _classifySingleCommand(tokens, mode) {
+const FIND_EXEC_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+const FIND_VALUE_PREDICATES = new Set([
+  "-name",
+  "-iname",
+  "-lname",
+  "-ilname",
+  "-path",
+  "-ipath",
+  "-wholename",
+  "-iwholename",
+  "-regex",
+  "-iregex",
+  "-printf",
+  "-fprintf",
+  "-fprint",
+  "-fprint0",
+  "-fls",
+]);
+
+function _checkFind(args, mode) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i].toLowerCase();
+    if (FIND_VALUE_PREDICATES.has(arg)) {
+      i += 1;
+      continue;
+    }
+    if (!FIND_EXEC_ACTIONS.has(arg)) continue;
+    const cmdTokens = [];
+    let j = i + 1;
+    while (j < args.length) {
+      const tok = args[j];
+      if (tok === ";" || tok === "\\;" || (tok === "+" && j > i + 1 && args[j - 1] === "{}")) {
+        break;
+      }
+      cmdTokens.push(tok);
+      j += 1;
+    }
+    if (cmdTokens.length > 0) {
+      const reason = _classifySingleCommand(cmdTokens, mode, true);
+      if (reason) return reason;
+    }
+    i = j;
+  }
+  return null;
+}
+
+function _classifySingleCommand(tokens, mode, allowEmbeddedScan = true) {
   const unwrapped = _unwrapCommandTokens(tokens, mode);
   if (unwrapped.length === 0) return null;
 
   const direct = _classifyUnwrapped(unwrapped, mode);
   if (direct) return direct;
 
-  // Fail closed on commands the parser cannot place: when the executable is not one
-  // whose arguments are plain data, look for a dangerous command embedded later in the
-  // segment (`timeout 5 curl x`, `find . -exec rm -rf {} +`, unknown wrappers).
   const exe = _normalizeExe(unwrapped[0]);
-  if (ARGUMENT_DATA_EXECUTABLES.has(exe)) return null;
+  if (exe === "find") return _checkFind(unwrapped.slice(1), mode);
+  if (!allowEmbeddedScan || ARGUMENT_DATA_EXECUTABLES.has(exe)) return null;
+
+  // Fail closed on commands the parser cannot place: scan each candidate position
+  // at most once without re-entering the embedded scan on suffixes.
   for (let i = 1; i < unwrapped.length; i += 1) {
     const candidate = _normalizeExe(unwrapped[i].replace(/^[({]+/, ""));
     if (!EMBEDDED_TRIGGER_EXECUTABLES.has(candidate)) continue;
-    const reason = _classifySingleCommand(unwrapped.slice(i), mode);
+    const reason = _classifySingleCommand(unwrapped.slice(i), mode, false);
     if (reason) return reason;
   }
   return null;
@@ -743,7 +819,19 @@ async function main() {
   process.exit(0);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function _isDirectRun(metaUrl) {
+  if (!process.argv[1]) return false;
+  const entry = path.resolve(process.argv[1]);
+  const self = fileURLToPath(metaUrl);
+  if (entry === self) return true;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(self);
+  } catch {
+    return false;
+  }
+}
+
+if (_isDirectRun(import.meta.url)) {
   main().catch((err) => {
     process.stderr.write(`block-destructive hook error (fail-closed): ${err.message}\n`);
     process.exit(2);

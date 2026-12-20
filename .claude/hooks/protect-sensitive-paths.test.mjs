@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +13,7 @@ const HOOK_PATH = fileURLToPath(new URL("./protect-sensitive-paths.mjs", import.
 function runHook(payload) {
   const input = typeof payload === "string" ? payload : JSON.stringify(payload);
   const res = spawnSync(process.execPath, [HOOK_PATH], { input, encoding: "utf8" });
+  assert.equal(res.status, 0, `expected hook exit 0, got ${res.status}: ${res.stderr}`);
   let decision = "allow";
   if (res.stdout.trim()) {
     decision = JSON.parse(res.stdout)?.hookSpecificOutput?.permissionDecision || "allow";
@@ -79,5 +83,22 @@ assert.equal(normalizeTargetPath("foo\\..\\bar\\.env"), "bar/.env");
 // Malformed JSON fails closed; empty stdin allows
 assert.equal(runHook("{broken").decision, "deny");
 assert.equal(runHook("").decision, "allow");
+
+// Invoking the hook through a symlinked/junctioned directory still runs main().
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "psp-link-"));
+  try {
+    const linkDir = path.join(tmp, "hooks-link");
+    fs.symlinkSync(path.dirname(HOOK_PATH), linkDir, process.platform === "win32" ? "junction" : "dir");
+    const res = spawnSync(process.execPath, [path.join(linkDir, path.basename(HOOK_PATH))], {
+      input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: ".env" } }),
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0);
+    assert.equal(JSON.parse(res.stdout)?.hookSpecificOutput?.permissionDecision, "deny");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
 
 console.log("protect-sensitive-paths self-test passed");

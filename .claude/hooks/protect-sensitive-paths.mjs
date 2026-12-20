@@ -8,6 +8,7 @@
  * as `design-tokens.css` or `tokenizer.ts`.
  */
 
+import fs from "node:fs";
 import path from "node:path";
 import { stdin } from "node:process";
 import { fileURLToPath } from "node:url";
@@ -143,7 +144,19 @@ async function main() {
   process.exit(0);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function _isDirectRun(metaUrl) {
+  if (!process.argv[1]) return false;
+  const entry = path.resolve(process.argv[1]);
+  const self = fileURLToPath(metaUrl);
+  if (entry === self) return true;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(self);
+  } catch {
+    return false;
+  }
+}
+
+if (_isDirectRun(import.meta.url)) {
   main().catch((err) => {
     _emitDeny(`protect-sensitive-paths hook error (fail-closed): ${err.message}`);
     process.exit(0);

@@ -1010,7 +1010,19 @@ function _fullGateFallback() {
   };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function _isDirectRun(metaUrl) {
+  if (!process.argv[1]) return false;
+  const entry = path.resolve(process.argv[1]);
+  const self = fileURLToPath(metaUrl);
+  if (entry === self) return true;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(self);
+  } catch {
+    return false;
+  }
+}
+
+if (_isDirectRun(import.meta.url)) {
   main().catch(() => {
     process.stdout.write(`${hookOutputForRoute(_fullGateFallback())}\n`);
     process.exit(0);

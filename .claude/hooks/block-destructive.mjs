@@ -478,41 +478,29 @@ function _checkGit(args) {
   }
 
   if (subcmd === "clean") {
-    let dryRun = false;
     let forceHit = null;
-    for (let j = 0; j < subargs.length; j += 1) {
-      const arg = subargs[j];
+    let hasDryRun = false;
+    let allRecognized = true;
+    for (const arg of subargs) {
       if (arg === "--") break;
       const low = arg.toLowerCase();
-      if (low === "-e" || low === "--exclude") {
-        j += 1;
-        continue;
-      }
-      if (low.startsWith("--exclude=")) continue;
-      if (low === "--dry-run") {
-        dryRun = true;
-        continue;
-      }
-      if (low === "--no-dry-run") {
-        dryRun = false;
-        continue;
-      }
-      if (low === "--force") {
+      if (low === "--force" || /^-[a-z]*f[a-z]*$/i.test(arg)) {
         forceHit = forceHit || arg;
-        continue;
       }
-      if (arg.startsWith("-") && !arg.startsWith("--")) {
-        // Stop before `e`: any characters after `-e` in a cluster are the exclude pattern.
-        const ePos = arg.indexOf("e", 1);
-        const flags = ePos >= 0 ? arg.slice(1, ePos) : arg.slice(1);
-        if (/^[a-z]+$/i.test(flags)) {
-          if (flags.includes("n")) dryRun = true;
-          if (/f/i.test(flags)) forceHit = forceHit || arg;
-        }
-        if (ePos === arg.length - 1) j += 1;
+      if (arg === "--dry-run") {
+        hasDryRun = true;
+      } else if (arg === "--force" || arg === "--quiet") {
+        // Recognized long option.
+      } else if (/^-[dfnqxX]+$/.test(arg)) {
+        if (arg.includes("n")) hasDryRun = true;
+      } else if (!arg.startsWith("-") && /^[A-Za-z0-9._/\\:-]+$/.test(arg)) {
+        // Simple pathspec without shell metacharacters or comments.
+      } else {
+        allRecognized = false;
       }
     }
-    return forceHit && !dryRun ? `git clean ${forceHit}` : null;
+    if (!forceHit) return null;
+    return hasDryRun && allRecognized ? null : `git clean ${forceHit}`;
   }
 
   return null;

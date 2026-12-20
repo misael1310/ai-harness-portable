@@ -8,7 +8,7 @@ the hub. Durable rules live in `.ai/`, never here.
 
 Language: Spanish conversation / English on disk. Never commit.
 Security: never read secrets; ask before installs, network, destructive ops.
-Verification: After code edits, run the commands recorded in `.ai/PROJECT_CONTEXT.md` (or safely inferred from the project manifest); skip if none are configured.
+Verification: After code edits, run commands recorded in `.ai/PROJECT_CONTEXT.md`, safely inferred from the project manifest, or available standalone repo tests (e.g. `node --test .claude/hooks/*.test.mjs` for hooks); skip only if none exist.
 
 ## Session start — read these first, always
 

@@ -55,7 +55,43 @@ credentials/**
 **/*credential*.txt
 **/*token*.json
 **/*token*.txt
+**/*token*.yml
+**/*token*.yaml
+**/*secret*.toml
+**/*secret*.ini
+**/*secret*.env
+**/*secret*.cfg
+**/*secret*.conf
+**/*credential*.toml
+**/*credential*.ini
+**/*credential*.env
+**/*credential*.cfg
+**/*credential*.conf
+**/*token*.toml
+**/*token*.ini
+**/*token*.env
+**/*token*.cfg
+**/*token*.conf
+**/*.token
+**/.token
+**/*_secret
+**/*-secret
+**/*_secrets
+**/*-secrets
+**/*_credential
+**/*-credential
+**/*_credentials
+**/*-credentials
+**/*_token
+**/*-token
+**/.secret
+**/.secrets
+**/.credential
+**/.credentials
+**/.tokens
 ```
+
+Also avoid reading any other extensionless secret, credential, or token file (for example, `config/secret_prod`) even when a client's glob rules cannot express prefix-based extensionless matches without blocking code or documentation.
 
 ## Approval required
 

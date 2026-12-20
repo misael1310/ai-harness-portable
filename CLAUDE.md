@@ -52,10 +52,11 @@ architecture, security risk, or mandatory approvals.
 ## Verification & Self-Correction
 
 After code edits, run the project's configured verification commands recorded in
-`@.ai/PROJECT_CONTEXT.md` (or safely inferred from the project manifest, such as
-`package.json`, `pyproject.toml`, or `Cargo.toml`, when present). If any gate fails,
-diagnose and fix iteratively until it passes. If the repo has no matching test/lint/type
-scripts, skip rather than inventing or asking to run nonexistent commands.
+`@.ai/PROJECT_CONTEXT.md`, safely inferred from the project manifest (such as
+`package.json`, `pyproject.toml`, or `Cargo.toml`, when present), or available as
+standalone repository test commands (for example, `node --test .claude/hooks/*.test.mjs`
+after editing hooks). If any gate fails, diagnose and fix iteratively until it passes.
+Skip only if the repo has no matching checks.
 
 ## Harness verification protocol (no false positives)
 

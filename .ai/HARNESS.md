@@ -201,15 +201,22 @@ magnitude are computed over whatever remains after removing cheap and test paths
   `**/*session*token*`, `**/token-store*`, `**/token/**`, `**/secret-store*`,
   `**/secret/**`, `**/*-secret*`, `**/*_secret*`, `**/*.secret`,
   `**/*.secret.*`, `**/*secret*.json`, `**/*secret*.yml`, `**/*secret*.yaml`,
-  `**/*secret*.toml`, `**/*secret*.env`, `**/*secret*.txt`,
+  `**/*secret*.toml`, `**/*secret*.env`, `**/*secret*.ini`, `**/*secret*.cfg`,
+  `**/*secret*.conf`, `**/*secret*.txt`,
   `**/credential-store*`, `**/credential/**`, `**/*-credential*`,
   `**/*_credential*`, `**/*credential*.json`, `**/*credential*.yml`,
-  `**/*credential*.yaml`, `**/*credential*.txt`, `**/*token*.json`,
-  `**/*token*.txt`, `**/secrets/**`, `**/credentials/**`, `**/Dockerfile*`,
-  `**/Containerfile`, `**/docker-compose*`, `**/package.json`,
-  `**/pyproject.toml`, `**/Cargo.toml`, `**/go.mod`, `**/requirements*.txt`,
-  `**/Gemfile`, `**/*.lock`, `**/*-lock.json`, `**/*-lock.yaml`. Scoped away
-  from UI/lexer files such as `design-tokens.css` or `tokenizer.ts`.
+  `**/*credential*.yaml`, `**/*credential*.toml`, `**/*credential*.env`,
+  `**/*credential*.ini`, `**/*credential*.cfg`, `**/*credential*.conf`,
+  `**/*credential*.txt`, `**/*token*.json`, `**/*token*.yml`,
+  `**/*token*.yaml`, `**/*token*.toml`, `**/*token*.env`, `**/*token*.ini`,
+  `**/*token*.cfg`, `**/*token*.conf`, `**/*token*.txt`, `**/*_token`,
+  `**/*-token`, `**/*.token`, `**/.token`, `**/.secrets`, `**/.credential`,
+  `**/.credentials`, `**/.tokens`, `**/secrets/**`, `**/credentials/**`,
+  `**/Dockerfile*`, `**/Containerfile`, `**/docker-compose*`,
+  `**/package.json`, `**/pyproject.toml`, `**/Cargo.toml`, `**/go.mod`,
+  `**/requirements*.txt`, `**/Gemfile`, `**/*.lock`, `**/*-lock.json`,
+  `**/*-lock.yaml`. Scoped away from UI/lexer files such as `design-tokens.css`
+  or `tokenizer.ts`.
 - **`isTestPath`** — `**/*.test.*`, `**/*.spec.*`, `**/__tests__/**`, `test/**`,
   `tests/**`, `**/jest.config.*`, `**/vitest.config.*`, `**/playwright.config.*`.
 - **`isCheapPath`** — `docs/**`, `*.md`/`*.mdx` at any depth, `LICENSE*`,
@@ -277,8 +284,8 @@ with `decision: "block"` for any hard-floor route, exits cleanly when
 `stop_hook_active` is `true`, and deduplicates identical unchanged dirty worktree
 fingerprints within the same session so an uncommitted clean-review worktree does
 not loop across turns. The fingerprint covers status, line counts, staged blob ids
-and a content hash of every changed file (for a submodule, its HEAD, status and
-diff), so a new edit with the same line counts
+and a content hash of every changed file (for a submodule, its HEAD, status,
+staged index, unconverted diff, and untracked files), so a new edit with the same line counts
 still re-fires the gate; when a file's content cannot be identified, the gate is
 never suppressed. Hook output uses fixed route labels, reviewer names, and
 counts only; it never echoes raw changed paths or diff text.

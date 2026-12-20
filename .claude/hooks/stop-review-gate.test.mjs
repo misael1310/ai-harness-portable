@@ -1021,11 +1021,23 @@ assert.equal(parsePorcelainZ(" M docs/guide.md\0")[0].rawPath, undefined);
 // Token data files the permissions deny also take the blocking security route.
 // ---------------------------------------------------------------------------
 
-for (const p of [".token", "config/.token", "keys/api.token", "config/github-token.yml", "config/client-secret.ini", "config/db-credentials.conf"]) {
+for (const p of [
+  ".token",
+  "config/.token",
+  "keys/api.token",
+  "config/github-token.yml",
+  "config/client-secret.ini",
+  "config/db-credentials.conf",
+  "config/api_token",
+  "config/oauth-token",
+  "config/.secrets",
+  "config/.credentials",
+  "config/.tokens",
+]) {
   assert.equal(isSecurityPath(p), true, `expected security path: ${p}`);
   assert.equal(_route([_rec(p, { added: 1, deleted: 0 })]), ROUTES.SECURITY, `expected security route: ${p}`);
 }
-for (const p of ["src/lexer/tokenizer.ts", "src/styles/design-tokens.css"]) {
+for (const p of ["src/lexer/tokenizer.ts", "src/styles/design-tokens.css", "docs/secret-management-guide.md"]) {
   assert.equal(isSecurityPath(p), false, `expected non-security path: ${p}`);
 }
 

@@ -7,7 +7,7 @@ Keep this hub concise and under 80 lines.
 
 - **Language:** Spanish in conversation/questions; English for all disk artifacts. Never commit.
 - **Security:** Never read secrets, `.env`, or keys; ask before installs, network, or destructive ops.
-- **Verification:** After code edits, run the verification commands recorded in `.ai/PROJECT_CONTEXT.md` (or inferred from the project manifest when safe and applicable). Skip if the repo has no matching scripts/tools.
+- **Verification:** After code edits, run commands recorded in `.ai/PROJECT_CONTEXT.md`, safely inferred from the project manifest, or available standalone repo tests (e.g. `node --test .claude/hooks/*.test.mjs` for hooks). Skip only if none exist.
 - **Escalation:** Resolve repo/tool questions autonomously; use reversible documented assumptions for trivial details; pause and ask only for material requirements, architecture, security risk, or mandatory approvals.
 - **Tool entry points:** `CLAUDE.md` + `.claude/`, `opencode.json`, `.cursor/rules/*.mdc`.
 

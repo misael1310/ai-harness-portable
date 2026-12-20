@@ -56,6 +56,8 @@ Always verify commands from the project manifest (`package.json`, `pyproject.tom
 commands without explicit approval.
 
 ```bash
+# Harness hook self-test (run after editing .claude/hooks/)
+node --test .claude/hooks/*.test.mjs
 # Type-check / lint / test (run after code changes)
 # [TBD: project-specific commands populated by /harness-onboard]
 ```

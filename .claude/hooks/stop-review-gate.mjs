@@ -747,11 +747,15 @@ export function measureUntrackedFile(repoRoot, relPath) {
   }
 }
 
+const MAX_SUBMODULE_DEPTH = 8;
+
 // Identity of a dirty submodule checkout: its HEAD commit, its status, its
 // unconverted diff against HEAD, its staged raw index diff, and the content
-// identity of every untracked file inside it. Returns null if git fails, any
-// untracked file cannot be identified, or the diff is too large.
-function _submoduleIdentity(absPath) {
+// identity of every untracked file and modified nested submodule inside it.
+// Returns null if git fails, recursion exceeds MAX_SUBMODULE_DEPTH, any
+// untracked file or nested submodule cannot be identified, or the diff is too large.
+function _submoduleIdentity(absPath, depth = 0) {
+  if (depth > MAX_SUBMODULE_DEPTH) return null;
   const run = (args) =>
     execFileSync(
       "git",
@@ -776,14 +780,31 @@ function _submoduleIdentity(absPath) {
     h.update("\0");
     h.update(run(["diff", "--cached", "--raw", "-z", "--no-abbrev", "HEAD", "--"]));
     h.update("\0");
-    const untrackedPaths = parsePorcelainZ(statusBuf.toString("utf8"))
-      .filter((change) => change.untracked)
-      .map((change) => change.rawPath ?? change.path)
-      .sort((a, b) => a.localeCompare(b));
-    for (const subFsPath of untrackedPaths) {
-      const id = hashWorktreeContent(absPath, subFsPath);
-      if (!id) return null;
-      h.update(`${subFsPath}\0${id}\0`);
+    const statusEntries = parsePorcelainZ(statusBuf.toString("utf8")).sort((a, b) =>
+      (a.rawPath ?? a.path).localeCompare(b.rawPath ?? b.path),
+    );
+    for (const change of statusEntries) {
+      const subFsPath = change.rawPath ?? change.path;
+      if (change.untracked) {
+        const id = hashWorktreeContent(absPath, subFsPath, depth + 1);
+        if (!id) return null;
+        h.update(`untracked\0${subFsPath}\0${id}\0`);
+        continue;
+      }
+      const childAbs = path.resolve(absPath, subFsPath);
+      if (!_isInsidePath(absPath, childAbs) || childAbs === absPath) return null;
+      let st;
+      try {
+        st = fs.lstatSync(childAbs);
+      } catch (err) {
+        if (err?.code === "ENOENT") continue;
+        return null;
+      }
+      if (st.isDirectory()) {
+        const id = hashWorktreeContent(absPath, subFsPath, depth + 1);
+        if (!id) return null;
+        h.update(`nested\0${subFsPath}\0${id}\0`);
+      }
     }
     return `submodule:${h.digest("hex")}`;
   } catch {
@@ -796,7 +817,7 @@ function _submoduleIdentity(absPath) {
 // regular file, "submodule:<hex>" for a submodule checkout, or null when the content
 // cannot be identified safely (too large, other directory, unreadable, or outside the
 // repository). Callers must not suppress the gate when any identity is null.
-export function hashWorktreeContent(repoRoot, relPath) {
+export function hashWorktreeContent(repoRoot, relPath, depth = 0) {
   const resolvedRoot = path.resolve(repoRoot);
   const absPath = path.resolve(resolvedRoot, relPath);
   if (!_isInsidePath(resolvedRoot, absPath) || absPath === resolvedRoot) return null;
@@ -806,7 +827,7 @@ export function hashWorktreeContent(repoRoot, relPath) {
     // A changed path that is a directory is a submodule (gitlink); its checkout has a
     // `.git` file or directory of its own.
     if (st.isDirectory()) {
-      return fs.existsSync(path.join(absPath, ".git")) ? _submoduleIdentity(absPath) : null;
+      return fs.existsSync(path.join(absPath, ".git")) ? _submoduleIdentity(absPath, depth) : null;
     }
     if (!st.isFile() || st.size > CONTENT_HASH_MAX_BYTES) return null;
     const realRoot = _realPathOrResolved(resolvedRoot);

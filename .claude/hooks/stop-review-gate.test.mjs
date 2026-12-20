@@ -923,6 +923,76 @@ assert.equal(ARCH_MIN_LINES, 501);
 }
 
 // ---------------------------------------------------------------------------
+// Integration: modified nested submodules contribute their identity (4991658702).
+// ---------------------------------------------------------------------------
+
+{
+  const hookPath = fileURLToPath(new URL("./stop-review-gate.mjs", import.meta.url));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "stop-review-gate-nested-sub-"));
+  const gitIn = (dir, ...args) =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const initRepo = (dir) => {
+    fs.mkdirSync(dir, { recursive: true });
+    gitIn(dir, "init", "-q");
+    gitIn(dir, "config", "user.email", "test@example.com");
+    gitIn(dir, "config", "user.name", "Test");
+  };
+  try {
+    const nestedRepo = path.join(base, "nested");
+    initRepo(nestedRepo);
+    fs.writeFileSync(path.join(nestedRepo, "file.js"), "a\n");
+    gitIn(nestedRepo, "add", ".");
+    gitIn(nestedRepo, "commit", "-q", "-m", "nested");
+
+    const libRepo = path.join(base, "lib");
+    initRepo(libRepo);
+    fs.writeFileSync(path.join(libRepo, "util.js"), "u\n");
+    gitIn(libRepo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", nestedRepo, "nested");
+    gitIn(libRepo, "add", ".");
+    gitIn(libRepo, "commit", "-q", "-m", "lib");
+
+    const superRepo = path.join(base, "super");
+    initRepo(superRepo);
+    fs.writeFileSync(path.join(superRepo, "README.md"), "super\n");
+    gitIn(superRepo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", libRepo, "vendor/lib");
+    gitIn(superRepo, "commit", "-q", "-m", "super");
+    gitIn(superRepo, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive", "-q");
+
+    const runSuper = (sessionId) =>
+      execFileSync(process.execPath, [hookPath], {
+        encoding: "utf8",
+        input: JSON.stringify({ session_id: sessionId, stop_hook_active: false }),
+        env: { ...process.env, CLAUDE_PROJECT_DIR: superRepo },
+      }).trim();
+
+    const nestedFile = path.join(superRepo, "vendor", "lib", "nested", "file.js");
+    fs.writeFileSync(nestedFile, "b\n");
+    const hB = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.match(hB, /^submodule:[0-9a-f]{64}$/);
+    assert.notEqual(runSuper("sess-nested"), "", "dirty nested submodule fires gate");
+    assert.equal(runSuper("sess-nested"), "", "unchanged nested submodule deduplicates");
+
+    fs.writeFileSync(nestedFile, "c\n");
+    const hC = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.notEqual(hB, hC, "edits inside nested submodule must change identity");
+    assert.notEqual(runSuper("sess-nested"), "", "new edit inside nested submodule re-fires gate");
+
+    const nestedGitFile = path.join(superRepo, "vendor", "lib", "nested", ".git");
+    const nestedGitBak = path.join(superRepo, "vendor", "lib", "nested", ".git.bak");
+    fs.renameSync(nestedGitFile, nestedGitBak);
+    try {
+      fs.writeFileSync(nestedGitFile, "gitdir: /nonexistent-nested-gitdir\n");
+      assert.equal(hashWorktreeContent(superRepo, "vendor/lib"), null, "unidentifiable nested submodule fails closed");
+    } finally {
+      fs.rmSync(nestedGitFile, { force: true });
+      fs.renameSync(nestedGitBak, nestedGitFile);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Fingerprint: unknown content identity never deduplicates; different content
 // produces a different fingerprint even with identical status and numstat.
 // ---------------------------------------------------------------------------

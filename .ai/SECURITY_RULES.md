@@ -72,6 +72,15 @@ credentials/**
 **/*token*.env
 **/*token*.cfg
 **/*token*.conf
+**/*secret*.properties
+**/*secret*.xml
+**/*secret*.dat
+**/*credential*.properties
+**/*credential*.xml
+**/*credential*.dat
+**/*token*.properties
+**/*token*.xml
+**/*token*.dat
 **/*.token
 **/.token
 **/*_secret

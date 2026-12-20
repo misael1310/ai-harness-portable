@@ -335,7 +335,8 @@ export function parsePorcelainZ(raw) {
           `malformed porcelain rename/copy record: missing old path for ${JSON.stringify(entry)}`,
         );
       }
-      changes.push({ path: filePath, oldPath, status, untracked: false, ...rawPathField });
+      const rawOldField = oldPathToken !== oldPath ? { rawOldPath: oldPathToken } : {};
+      changes.push({ path: filePath, oldPath, status, untracked: false, ...rawPathField, ...rawOldField });
       i += 1;
     } else {
       changes.push({
@@ -388,8 +389,10 @@ export function parseNumstatZ(raw) {
     if (inlinePath !== "") {
       const normalizedPath = normalizePath(inlinePath);
       if (!normalizedPath) throw new Error("malformed numstat record: missing path");
+      const rawPathsField = inlinePath !== normalizedPath ? { rawPaths: [inlinePath] } : {};
       records.push({
         paths: [normalizedPath],
+        ...rawPathsField,
         added,
         deleted,
         binary,
@@ -407,8 +410,13 @@ export function parseNumstatZ(raw) {
       if (!normalizedOldPath || !normalizedNewPath) {
         throw new Error("malformed numstat rename/copy record: empty old/new path");
       }
+      const rawPathsField =
+        oldPath !== normalizedOldPath || newPath !== normalizedNewPath
+          ? { rawPaths: [oldPath, newPath] }
+          : {};
       records.push({
         paths: [normalizedOldPath, normalizedNewPath],
+        ...rawPathsField,
         added,
         deleted,
         binary,
@@ -429,12 +437,17 @@ export function parseNumstatZ(raw) {
 // silently dropped.
 export function buildChangeRecords(statusChanges, numstatRecords) {
   const records = [...numstatRecords];
-  const trackedRecords = new Set(numstatRecords.map((record) => [...record.paths].sort().join("\0")));
+  const trackedRecords = new Set(
+    numstatRecords.map((record) => [...(record.rawPaths ?? record.paths)].sort().join("\0")),
+  );
 
   const seen = new Set();
   for (const change of statusChanges) {
     const paths = change.oldPath ? [change.oldPath, change.path] : [change.path];
-    const key = [...paths].sort().join("\0");
+    const rawPaths = change.oldPath
+      ? [change.rawOldPath ?? change.oldPath, change.rawPath ?? change.path]
+      : [change.rawPath ?? change.path];
+    const key = [...rawPaths].sort().join("\0");
     if (trackedRecords.has(key) || seen.has(key)) continue;
     seen.add(key);
     const hasMeasuredLines =
@@ -728,9 +741,10 @@ export function measureUntrackedFile(repoRoot, relPath) {
   }
 }
 
-// Identity of a dirty submodule checkout: its HEAD commit, its status (including
-// untracked names) and its diff against HEAD. Untracked file contents inside the
-// submodule are not hashed. Returns null if git fails or the diff is too large.
+// Identity of a dirty submodule checkout: its HEAD commit, its status, its
+// unconverted diff against HEAD, its staged raw index diff, and the content
+// identity of every untracked file inside it. Returns null if git fails, any
+// untracked file cannot be identified, or the diff is too large.
 function _submoduleIdentity(absPath) {
   const run = (args) =>
     execFileSync(
@@ -746,12 +760,25 @@ function _submoduleIdentity(absPath) {
       },
     );
   try {
+    const statusBuf = run(["status", "--porcelain=v1", "-z", "-uall"]);
     const h = createHash("sha256");
     h.update(run(["rev-parse", "HEAD"]));
     h.update("\0");
-    h.update(run(["status", "--porcelain=v1", "-z", "-uall"]));
+    h.update(statusBuf);
     h.update("\0");
-    h.update(run(["diff", "--no-ext-diff", "--binary", "HEAD", "--"]));
+    h.update(run(["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"]));
+    h.update("\0");
+    h.update(run(["diff", "--cached", "--raw", "-z", "--no-abbrev", "HEAD", "--"]));
+    h.update("\0");
+    const untrackedPaths = parsePorcelainZ(statusBuf.toString("utf8"))
+      .filter((change) => change.untracked)
+      .map((change) => change.rawPath ?? change.path)
+      .sort((a, b) => a.localeCompare(b));
+    for (const subFsPath of untrackedPaths) {
+      const id = hashWorktreeContent(absPath, subFsPath);
+      if (!id) return null;
+      h.update(`${subFsPath}\0${id}\0`);
+    }
     return `submodule:${h.digest("hex")}`;
   } catch {
     return null;
@@ -779,13 +806,15 @@ export function hashWorktreeContent(repoRoot, relPath) {
     const realRoot = _realPathOrResolved(resolvedRoot);
     const realFile = fs.realpathSync(absPath);
     if (!_isInsidePath(realRoot, realFile)) return null;
-    return `sha256:${createHash("sha256").update(fs.readFileSync(realFile)).digest("hex")}`;
+    const mode = st.mode & 0o100 ? "100755" : "100644";
+    return `sha256:${createHash("sha256").update(`${mode}\0`).update(fs.readFileSync(realFile)).digest("hex")}`;
   } catch (err) {
     return err?.code === "ENOENT" ? "missing" : null;
   }
 }
 
-// `stagedRaw` is `git diff --cached --raw -z --no-abbrev HEAD` (index blob ids), and
+// `stagedRaw` is `git diff --cached --raw -z --no-abbrev HEAD` (index blob ids),
+// `unstagedRaw` is `git diff --raw -z --no-abbrev HEAD` (mode and blob ids), and
 // `contentIdentities` holds `{ path, identity }` from `hashWorktreeContent` for every
 // changed path. Status and numstat alone are not enough: two different edits to the
 // same line produce identical status and line counts. Returns "" (never suppress)
@@ -794,7 +823,7 @@ export function computeWorktreeFingerprint(
   statusRaw,
   numstatRaw,
   untrackedMeasurements = [],
-  { stagedRaw = "", contentIdentities = [] } = {},
+  { stagedRaw = "", unstagedRaw = "", contentIdentities = [] } = {},
 ) {
   if (contentIdentities.some((c) => !c.identity)) return "";
   const h = createHash("sha256");
@@ -803,6 +832,8 @@ export function computeWorktreeFingerprint(
   h.update(String(numstatRaw || ""));
   h.update("\0---\0");
   h.update(String(stagedRaw || ""));
+  h.update("\0---\0");
+  h.update(String(unstagedRaw || ""));
   h.update("\0---\0");
   const sorted = [...untrackedMeasurements].sort((a, b) => a.path.localeCompare(b.path));
   for (const m of sorted) {
@@ -865,6 +896,7 @@ export function collectGitRoute() {
     "--",
   ]);
   const stagedRaw = _git(["diff", "--cached", "--raw", "-z", "--no-abbrev", "HEAD", "--"]);
+  const unstagedRaw = _git(["diff", "--raw", "-z", "--no-abbrev", "HEAD", "--"]);
   const statusChanges = parsePorcelainZ(statusRaw);
   const untrackedMeasurements = [];
   const contentIdentities = [];
@@ -876,7 +908,7 @@ export function collectGitRoute() {
       change.added = m.added;
       change.deleted = m.deleted;
       change.binary = m.binary;
-      untrackedMeasurements.push({ path: change.path, ...m });
+      untrackedMeasurements.push({ path: fsPath, ...m });
     }
   }
   const numstatRecords = parseNumstatZ(numstatRaw);
@@ -892,6 +924,7 @@ export function collectGitRoute() {
   const result = classifyRoute(records, { trackedTopLevelDirs });
   const fingerprint = computeWorktreeFingerprint(statusRaw, numstatRaw, untrackedMeasurements, {
     stagedRaw,
+    unstagedRaw,
     contentIdentities,
   });
   return { ...result, fingerprint };

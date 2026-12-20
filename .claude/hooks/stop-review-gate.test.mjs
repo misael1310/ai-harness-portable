@@ -874,6 +874,45 @@ assert.equal(ARCH_MIN_LINES, 501);
     fs.writeFileSync(subFile, "export const u = 3;\n");
     assert.notEqual(runSuper("sess-sub"), "", "a new edit inside the submodule re-fires the gate");
 
+    // Untracked file content changes inside the submodule must re-fire the gate (4974275750).
+    const subDir = path.join(superRepo, "vendor", "lib");
+    const subUntracked = path.join(subDir, "untracked.js");
+    fs.writeFileSync(subUntracked, "a\n");
+    const hUntA = hashWorktreeContent(superRepo, "vendor/lib");
+    const untFirstOut = runSuper("sess-sub-untracked");
+    assert.notEqual(untFirstOut, "");
+    assert.equal(runSuper("sess-sub-untracked"), "", "unchanged untracked submodule file deduplicates");
+    fs.writeFileSync(subUntracked, "b\n");
+    const hUntB = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.notEqual(hUntA, hUntB, "untracked content change inside submodule must change identity");
+    assert.notEqual(runSuper("sess-sub-untracked"), "", "untracked edit in submodule re-fires gate");
+    fs.rmSync(subUntracked);
+
+    // Staged index changes inside the submodule with worktree restored to HEAD must differ (4974275759b).
+    fs.writeFileSync(subFile, "export const u = 10;\n");
+    gitIn(subDir, "add", "util.js");
+    fs.writeFileSync(subFile, "export const u = 1;\n");
+    const hIdxA = hashWorktreeContent(superRepo, "vendor/lib");
+    fs.writeFileSync(subFile, "export const u = 20;\n");
+    gitIn(subDir, "add", "util.js");
+    fs.writeFileSync(subFile, "export const u = 1;\n");
+    const hIdxB = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.notEqual(hIdxA, hIdxB, "distinct staged submodule index blobs must change identity");
+    gitIn(subDir, "reset", "-q", "--hard", "HEAD");
+
+    // textconv must not hide content changes in the submodule diff (4974275759a).
+    fs.writeFileSync(path.join(subDir, ".gitattributes"), "*.txt diff=const\n");
+    fs.writeFileSync(path.join(subDir, "note.txt"), "same prefix init\n");
+    gitIn(subDir, "add", ".gitattributes", "note.txt");
+    gitIn(subDir, "commit", "-q", "-m", "add textconv fixture");
+    const nodeFwd = process.execPath.replace(/\\/g, "/");
+    gitIn(subDir, "config", "diff.const.textconv", `"${nodeFwd}" -e "process.stdout.write('const')"`);
+    fs.writeFileSync(path.join(subDir, "note.txt"), "same prefix old\n");
+    const hTcA = hashWorktreeContent(superRepo, "vendor/lib");
+    fs.writeFileSync(path.join(subDir, "note.txt"), "same prefix new\n");
+    const hTcB = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.notEqual(hTcA, hTcB, "textconv must not mask submodule diff changes");
+
     // A plain directory without its own `.git` has no identity.
     fs.mkdirSync(path.join(superRepo, "plain-dir"));
     assert.equal(hashWorktreeContent(superRepo, "plain-dir"), null);
@@ -907,6 +946,32 @@ assert.equal(ARCH_MIN_LINES, 501);
     }),
     "staged blob ids are part of the fingerprint",
   );
+  // Executable mode changes with identical file bytes must change the fingerprint (4974275764).
+  assert.notEqual(
+    computeWorktreeFingerprint(" M auth/run.sh\0", "1\t1\tauth/run.sh\0", [], {
+      unstagedRaw: ":100644 100644 aaaa bbbb M\0auth/run.sh\0",
+      contentIdentities: [{ path: "auth/run.sh", identity: "sha256:aa" }],
+    }),
+    computeWorktreeFingerprint(" M auth/run.sh\0", "1\t1\tauth/run.sh\0", [], {
+      unstagedRaw: ":100644 100755 aaaa bbbb M\0auth/run.sh\0",
+      contentIdentities: [{ path: "auth/run.sh", identity: "sha256:aa" }],
+    }),
+    "unstaged raw mode changes are part of the fingerprint",
+  );
+  if (process.platform !== "win32") {
+    const modeTmp = fs.mkdtempSync(path.join(os.tmpdir(), "stop-review-gate-mode-"));
+    try {
+      const shPath = path.join(modeTmp, "run.sh");
+      fs.writeFileSync(shPath, "#!/bin/sh\necho hi\n");
+      fs.chmodSync(shPath, 0o644);
+      const id644 = hashWorktreeContent(modeTmp, "run.sh");
+      fs.chmodSync(shPath, 0o755);
+      const id755 = hashWorktreeContent(modeTmp, "run.sh");
+      assert.notEqual(id644, id755, "chmod 0644->0755 must change content identity on POSIX");
+    } finally {
+      fs.rmSync(modeTmp, { recursive: true, force: true });
+    }
+  }
   assert.equal(
     computeWorktreeFingerprint(status, numstat, [], {
       contentIdentities: [{ path: "src/auth/check.js", identity: null }],
@@ -915,6 +980,32 @@ assert.equal(ARCH_MIN_LINES, 501);
     "unknown content identity must disable dedup",
   );
   assert.equal(shouldSuppressDuplicateGate("/nonexistent/state.json", "", ROUTES.SECURITY), false);
+}
+
+// ---------------------------------------------------------------------------
+// Distinct POSIX raw paths that normalize identically must not collide (4974275774).
+// ---------------------------------------------------------------------------
+
+{
+  const statusChanges = parsePorcelainZ("?? docs/guide.md\0?? docs\\guide.md\0");
+  statusChanges[0].added = 1;
+  statusChanges[0].deleted = 0;
+  statusChanges[0].binary = false;
+  statusChanges[1].added = 501;
+  statusChanges[1].deleted = 0;
+  statusChanges[1].binary = false;
+  const merged = buildChangeRecords(statusChanges, []);
+  assert.equal(merged.length, 2, "distinct raw paths must remain separate records");
+  assert.equal(_route(merged), ROUTES.STANDARD);
+
+  const numstatRecords = parseNumstatZ("1\t0\tdocs/guide.md\0");
+  const backslashOnly = parsePorcelainZ("?? docs\\guide.md\0");
+  backslashOnly[0].added = 501;
+  backslashOnly[0].deleted = 0;
+  backslashOnly[0].binary = false;
+  const mixed = buildChangeRecords(backslashOnly, numstatRecords);
+  assert.equal(mixed.length, 2, "raw untracked path must not collide with tracked slash path");
+  assert.equal(_route(mixed), ROUTES.STANDARD);
 }
 
 // ---------------------------------------------------------------------------

@@ -68,8 +68,10 @@ checks), and `Inconclusive`.
 
 Ordinary source, docs, and test changes need no review subagent: run the project's
 checks and finish. Follow `@.ai/HARNESS.md` "Post-Edit Review Gate" only when the user
-asks for a review or the change is high-risk: auth, secrets, dependencies, CI/CD,
-deployment, data or migrations, harness files, or a very large change. The Claude
+asks for a review or the change is high-risk: auth, secrets, payment or billing,
+CORS or CSP, dependencies, CI/CD, containers, deployment, data or migrations,
+harness files, a new top-level directory with more than docs or tests, or a very
+large change. The Claude
 Code `Stop` hook in `.claude/settings.json` enforces the high-risk routes at turn end.
 
 ## Lazy loading rule

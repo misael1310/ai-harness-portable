@@ -116,9 +116,10 @@ OpenCode, and Cursor. Tool entry points (`CLAUDE.md`, `AGENTS.md`,
 Claude Code `Stop` hook all reference this section.
 
 **When the gate runs.** Only when the user asks for a review, or before the final
-response when the change is high-risk: it touches auth, secrets, dependencies,
-CI/CD, deployment, data or migrations, or harness files, or it is large enough to
-hit the architecture trigger. Ordinary source, docs, and test changes take route
+response when the change is high-risk: it touches auth, secrets, payment or
+billing, CORS or CSP, dependencies, CI/CD, containers, deployment, data or
+migrations, or harness files, it adds a new top-level directory with more than
+docs or tests, or it is very large. Ordinary source, docs, and test changes take route
 `none`: run the project's checks and finish without invoking a review subagent. The
 router classifies the whole dirty worktree, not only the current turn.
 

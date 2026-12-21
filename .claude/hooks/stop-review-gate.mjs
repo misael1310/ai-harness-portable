@@ -468,9 +468,22 @@ export function buildChangeRecords(statusChanges, numstatRecords) {
   return records;
 }
 
+// Files that record or describe the project. CONVENTIONS.md and SECURITY_RULES.md
+// stay reviewed because they change how agents behave.
+const PROJECT_RECORDS = new Set([
+  ".ai/.harness-state.json",
+  ".ai/AGENT_HANDOFF.md",
+  ".ai/DECISIONS.md",
+  ".ai/PROJECT_CONTEXT.md",
+  ".ai/PROJECT_INDEX.md",
+  ".ai/RETRIEVAL_INDEX.md",
+  ".ai/TASK_LOG.md",
+  ".ai/TOOLS_AUDIT.md",
+]);
+
 export function isSkipAllowlisted(filePath) {
   const p = normalizePath(filePath);
-  if (p === ".ai/AGENT_HANDOFF.md" || p === ".ai/TASK_LOG.md") return true;
+  if (PROJECT_RECORDS.has(p)) return true;
   if (p.startsWith(".ai/archive/")) return true;
   if (p.startsWith(".ai/plans/") && p !== ".ai/plans/_template.md") return true;
   return false;

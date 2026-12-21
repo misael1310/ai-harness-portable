@@ -172,8 +172,12 @@ constants).** Checked in this order — allowlist, then harness, then data
 integrity, then security, then tests, then cheap. Architecture eligibility and
 magnitude are computed over whatever remains after removing cheap and test paths:
 
-- **Skip allowlist (`none`)** — `.ai/AGENT_HANDOFF.md`, `.ai/TASK_LOG.md`,
-  `.ai/archive/**`, `.ai/plans/**` except `_template.md`. Applied per path: a
+- **Skip allowlist (`none`)** — files that record or describe the project:
+  `.ai/AGENT_HANDOFF.md`, `.ai/TASK_LOG.md`, `.ai/DECISIONS.md`,
+  `.ai/PROJECT_CONTEXT.md`, `.ai/PROJECT_INDEX.md`, `.ai/RETRIEVAL_INDEX.md`,
+  `.ai/TOOLS_AUDIT.md`, `.ai/.harness-state.json`, `.ai/archive/**`, and
+  `.ai/plans/**` except `_template.md`. `.ai/CONVENTIONS.md` and
+  `.ai/SECURITY_RULES.md` change how agents behave, so they stay reviewed. Applied per path: a
   rename/copy record drops its allowlisted side before category classification,
   still counts once for magnitude, and is skipped entirely only when every side
   is allowlisted.

@@ -267,6 +267,14 @@ assert.equal(isCheapPath("packages/foo/docs/diagram.png"), false);
 
 assert.equal(isSkipAllowlisted(".ai/AGENT_HANDOFF.md"), true);
 assert.equal(isSkipAllowlisted(".ai/TASK_LOG.md"), true);
+for (const name of [".harness-state.json", "DECISIONS.md", "PROJECT_CONTEXT.md", "PROJECT_INDEX.md", "RETRIEVAL_INDEX.md", "TOOLS_AUDIT.md"]) {
+  const record = _rec(`.ai/${name}`, { added: 5 });
+  assert.equal(_route([_rec("src/view.ts", { added: 5 }), record]), ROUTES.NONE, `${name} next to code`);
+  assert.equal(_route([_rec("src/auth/session.ts", { added: 5 }), record]), ROUTES.SECURITY, `${name} never lowers a route`);
+}
+for (const name of ["CONVENTIONS.md", "SECURITY_RULES.md", "HARNESS.md"]) {
+  assert.equal(_route([_rec(`.ai/${name}`, { added: 5 })]), ROUTES.AGENT_HARNESS, `${name} stays reviewed`);
+}
 assert.equal(isSkipAllowlisted(".ai/archive/TASK_LOG-2026-01.md"), true);
 assert.equal(isSkipAllowlisted(".ai/plans/work.md"), true);
 assert.equal(isSkipAllowlisted(".ai/plans/_template.md"), false);

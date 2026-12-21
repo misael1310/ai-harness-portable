@@ -1,6 +1,6 @@
 ---
 description: Tool-agnostic AGENT_HANDOFF.md rotation protocol shared across Claude Code, OpenCode, and Cursor
-alwaysApply: true
+alwaysApply: false
 ---
 
 The handoff lifecycle uses a hybrid pattern: a thin `.ai/AGENT_HANDOFF.md` for the current
@@ -27,8 +27,8 @@ The script will:
 2. Rotate `TASK_LOG.md` into `.ai/archive/TASK_LOG-YYYY-MM.md` if it exceeds 500 lines.
 3. Overwrite `AGENT_HANDOFF.md` with a clean scaffold.
 
-Then re-read `AGENT_HANDOFF.md`, fill in the next task's title, goal, non-goals, branch, and
-base branch, and confirm with the human before implementation.
+Then re-read `AGENT_HANDOFF.md` and fill in the next task's title, goal, non-goals, branch, and
+base branch when starting the next task.
 
 ## What not to do
 

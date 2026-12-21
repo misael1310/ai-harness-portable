@@ -43,10 +43,68 @@ secrets/**
 credentials/**
 **/secrets/**
 **/credentials/**
-**/*token*
-**/*secret*
-**/*credential*
+**/*.secret
+**/*.secret.*
+**/*secret*.json
+**/*secret*.yml
+**/*secret*.yaml
+**/*secret*.txt
+**/*credential*.json
+**/*credential*.yml
+**/*credential*.yaml
+**/*credential*.txt
+**/*token*.json
+**/*token*.txt
+**/*token*.yml
+**/*token*.yaml
+**/*secret*.toml
+**/*secret*.ini
+**/*secret*.env
+**/*secret*.cfg
+**/*secret*.conf
+**/*credential*.toml
+**/*credential*.ini
+**/*credential*.env
+**/*credential*.cfg
+**/*credential*.conf
+**/*token*.toml
+**/*token*.ini
+**/*token*.env
+**/*token*.cfg
+**/*token*.conf
+**/*secret*.properties
+**/*secret*.xml
+**/*secret*.dat
+**/*credential*.properties
+**/*credential*.xml
+**/*credential*.dat
+**/*token*.properties
+**/*token*.xml
+**/*token*.dat
+**/*.token
+**/.token
+**/*_secret
+**/*-secret
+**/*_secrets
+**/*-secrets
+**/*_credential
+**/*-credential
+**/*_credentials
+**/*-credentials
+**/*_token
+**/*-token
+**/.secret
+**/.secrets
+**/.credential
+**/.credentials
+**/.tokens
 ```
+
+Tool-level limits on extensionless secret, credential, and token names:
+
+- In Claude Code (`.claude/settings.json`), gitignore-style suffix patterns such as `**/*-token` also match directories and block files inside them (for example, `app/api/refresh-token/route.ts`). For that reason, `.claude/settings.json` only adds the five dotfile rules (`**/.secret`, `**/.secrets`, `**/.credential`, `**/.credentials`, `**/.tokens`) for `Read` and `Edit`; edits to extensionless secret names remain denied by `protect-sensitive-paths.mjs`, while reads rely on agent policy.
+- In OpenCode (`opencode.json`), whole-path wildcards (`^...$`) match the target file path rather than parent directories, so `opencode.json` keeps both the ten suffix-delimited patterns and the five dotfile patterns without blocking files inside directories such as `app/api/refresh-token/route.ts`.
+- Prefix-based or infix extensionless names (for example, `config/secret_prod`) remain policy-only on reads in both clients; avoid reading them by default.
 
 ## Approval required
 
@@ -72,7 +130,7 @@ Apply the OWASP Top 10 mindset to all web changes:
   without need.
 - Injection: validate untrusted input before using it in URLs, DOM APIs, commands,
   storage, analytics, or network requests.
-- Insecure design: identify trust boundaries before changing launch, controller,
+- Insecure design: identify trust boundaries before changing routing, IPC,
   deeplink, analytics, or cross-repo flows.
 - Security misconfiguration: preserve safe build/runtime defaults and do not weaken
   CSP/CORS/security headers without review.

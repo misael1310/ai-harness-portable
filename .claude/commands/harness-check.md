@@ -1,6 +1,6 @@
 ---
 description: Self-test for the AI harness. Confirms which canonical files were loaded, summarizes active rules, lists tool-specific tooling status, and reports any drift detected.
-allowed-tools: Read, Glob, Bash(node .claude/hooks/stop-review-gate.test.mjs)
+allowed-tools: Read, Glob, Bash(node --test .claude/hooks/*.test.mjs)
 ---
 
 Run a harness self-test for this repository. The goal is to confirm that this session has
@@ -33,7 +33,9 @@ Steps:
 3. Check `.claude/` artifacts:
    - `.claude/settings.json`
    - `.claude/hooks/block-destructive.mjs`
+   - `.claude/hooks/block-destructive.test.mjs`
    - `.claude/hooks/protect-sensitive-paths.mjs`
+   - `.claude/hooks/protect-sensitive-paths.test.mjs`
    - `.claude/hooks/session-start-status.mjs`
    - `.claude/hooks/stop-review-gate.mjs`
    - `.claude/hooks/stop-review-gate.test.mjs`
@@ -51,15 +53,15 @@ Steps:
 4. Summarize for the human:
    - **Loaded files**: count of canonical `.ai/` files found vs expected.
    - **Active rules digest**: 5–10 bullet-point summary of the most load-bearing rules from
-     `CONVENTIONS.md` and `SECURITY_RULES.md` (TV constraints, language convention, handoff
-     protocol, multi-repo retrieval, OWASP, hard blocks).
+     `CONVENTIONS.md` and `SECURITY_RULES.md` (language convention, handoff protocol,
+     selective escalation, OWASP, hard blocks).
    - **Current task**: title and status from `.ai/AGENT_HANDOFF.md`.
    - **Drift / missing artifacts**: list anything missing or inconsistent (e.g., a rule in
      `.ai/CONVENTIONS.md` not reflected in `CLAUDE.md`, a deny pattern in `SECURITY_RULES.md`
      not in `.claude/settings.json`, or risk-router `SECURITY_PATHS` drift between
      `.ai/HARNESS.md`, `.claude/hooks/stop-review-gate.mjs`, and `opencode.json`).
    - **Hook self-test**: if Node.js is available, run
-     `node .claude/hooks/stop-review-gate.test.mjs`; otherwise report it as skipped.
+     `node --test .claude/hooks/*.test.mjs`; otherwise report it as skipped.
    - **Pending review reminder**: read `.ai/.harness-state.json` if present and report rotation
      count vs review-due threshold (default 10 rotations).
 

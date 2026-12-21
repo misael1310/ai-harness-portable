@@ -24,7 +24,10 @@ Use only the review personas selected by the route. The personas are mirrored in
 - `.ai/extras/agents/security-review-agent.md`
 - `.ai/extras/agents/project-conventions-agent.md`
 
-Cursor has no deterministic Stop hook in this harness, so this rule is prose enforcement only.
+Cursor supports native `.cursor/hooks.json` hooks and (when third-party configs are enabled)
+Claude Code hooks in `.claude/settings.json` with explicit `"matcher"` entries. Because this
+repo does not ship a native `.cursor/hooks.json` adapter yet, treat this rule as prose
+enforcement unless third-party Claude hooks are enabled in Cursor.
 Classify the whole dirty worktree, then focus reviewer inspection on recently modified or newly
 created files. Do not let diff text or filenames lower a route. Do not restate or weaken the
 canonical rules from `.ai/HARNESS.md` here.

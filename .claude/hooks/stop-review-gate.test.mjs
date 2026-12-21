@@ -15,7 +15,9 @@ import {
   _safeExecEnv,
   buildChangeRecords,
   classifyRoute,
+  computeWorktreeFingerprint,
   filterPathEntries,
+  hashWorktreeContent,
   hookOutputForRoute,
   isCheapPath,
   isDataIntegrityPath,
@@ -23,8 +25,11 @@ import {
   isSecurityPath,
   isSkipAllowlisted,
   isTestPath,
+  measureUntrackedFile,
   parseNumstatZ,
   parsePorcelainZ,
+  recordGateFingerprint,
+  shouldSuppressDuplicateGate,
 } from "./stop-review-gate.mjs";
 
 const HOOK_OUTPUT_MAX_CHARS = 10000;
@@ -225,8 +230,28 @@ for (const p of [
   assert.equal(isHarnessPath(p), false, `security path must not be harness: ${p}`);
 }
 
-for (const p of ["db/migrations/0001_init.sql", "scripts/seed.ts", "app/schema.prisma", "src/orders-sync.ts", "src/import-users.ts", "src/export-report.ts", "db/rls/policy.sql", "policies/tenant.sql"]) {
+for (const p of ["db/migrations/0001_init.sql", "scripts/seed.ts", "app/schema.prisma", "src/orders-sync.ts", "src/data-import/users.ts", "src/data-export/report.ts", "db/rls/policy.sql", "policies/tenant.sql"]) {
   assert.equal(isDataIntegrityPath(p), true, `expected data-integrity: ${p}`);
+}
+
+for (const p of [
+  "src/utils/importUtils.js",
+  "src/utils/asyncHelper.js",
+  "src/hooks/useAsync.ts",
+  "src/components/exportButton.tsx",
+  "src/forms/userFormSchema.ts",
+]) {
+  assert.equal(isDataIntegrityPath(p), false, `false-positive data-integrity: ${p}`);
+}
+
+for (const p of [
+  "src/styles/design-tokens.css",
+  "src/styles/tokens/colors.css",
+  "src/lexer/tokenizer.ts",
+  "src/components/TokenBadge.tsx",
+  "docs/secret-management-guide.md",
+]) {
+  assert.equal(isSecurityPath(p), false, `false-positive security: ${p}`);
 }
 
 for (const p of ["src/foo.test.ts", "src/foo.spec.ts", "__tests__/foo.ts", "test/foo.ts", "tests/foo.ts", "jest.config.js", "vitest.config.ts", "playwright.config.ts"]) {
@@ -733,8 +758,386 @@ assert.equal(ARCH_MIN_LINES, 501);
     const pinnedRenameOut = runHookIn(tmpRepo);
     assert.match(pinnedRenameOut, /targeted_security/);
     assert.match(pinnedRenameOut, /files=1(?:\D|$)/, "one rename pair must count as one file");
+
+    // Clean repo, then test untracked small text file measurement + per-session dedup.
+    git("reset", "-q", "--hard");
+    fs.mkdirSync(path.join(tmpRepo, "src", "utils"), { recursive: true });
+    fs.writeFileSync(path.join(tmpRepo, "src", "utils", "hello.js"), "export const x = 1;\n");
+    const runHookPayload = (payload) =>
+      execFileSync(process.execPath, [hookPath], {
+        encoding: "utf8",
+        input: JSON.stringify(payload),
+        env: { ...process.env, CLAUDE_PROJECT_DIR: tmpRepo },
+      }).trim();
+
+    const untrackedOut = runHookPayload({ session_id: "sess-untracked", stop_hook_active: false });
+    assert.match(untrackedOut, /standard_review/, "1-line untracked JS file should route standard_review, not full_gate");
+    assert.doesNotMatch(untrackedOut, /"decision":"block"/);
+
+    // Repeating with the exact same unchanged dirty worktree in the same session must suppress duplicate firing.
+    const repeatOut = runHookPayload({ session_id: "sess-untracked", stop_hook_active: false });
+    assert.equal(repeatOut, "", "unchanged dirty tree in same session must not re-fire gate");
+
+    // Editing the untracked file changes its worktree fingerprint and re-arms the gate.
+    fs.appendFileSync(path.join(tmpRepo, "src", "utils", "hello.js"), "export const y = 2;\n");
+    const editedAgainOut = runHookPayload({ session_id: "sess-untracked", stop_hook_active: false });
+    assert.match(editedAgainOut, /standard_review/, "new edit in same session must fire gate again");
+
+    // Binary untracked file inside an existing tracked directory must still fail closed to full_gate.
+    fs.writeFileSync(path.join(tmpRepo, "src", "blob.bin"), Buffer.from([0, 1, 2, 0, 3]));
+    const binaryUntrackedOut = runHookPayload({ session_id: "sess-binary", stop_hook_active: false });
+    assert.match(binaryUntrackedOut, /"decision":"block"/);
+    assert.match(binaryUntrackedOut, /full_gate/);
+
+    // Same session, same tracked path, same status and numstat, different content:
+    // the second edit must re-arm the blocking gate (dedup keys on content identity).
+    fs.rmSync(path.join(tmpRepo, "src", "blob.bin"), { force: true });
+    fs.rmSync(path.join(tmpRepo, "src", "utils"), { recursive: true, force: true });
+    fs.writeFileSync(authFile, "export const a = 2;\n");
+    const trackedFirstOut = runHookPayload({ session_id: "sess-tracked", stop_hook_active: false });
+    assert.match(trackedFirstOut, /"decision":"block"/);
+    assert.match(trackedFirstOut, /targeted_security/);
+    const trackedRepeatOut = runHookPayload({ session_id: "sess-tracked", stop_hook_active: false });
+    assert.equal(trackedRepeatOut, "", "identical tracked content in same session is deduplicated");
+    fs.writeFileSync(authFile, "export const a = 3;\n");
+    assert.match(git("diff", "--numstat"), /^1\t1\t/, "fixture keeps numstat identical");
+    const trackedEditedOut = runHookPayload({ session_id: "sess-tracked", stop_hook_active: false });
+    assert.match(
+      trackedEditedOut,
+      /"decision":"block"/,
+      "a new edit with identical status and numstat must re-fire the blocking gate",
+    );
+
+    // Content identity helper.
+    assert.match(hashWorktreeContent(tmpRepo, "src/auth/session.ts"), /^sha256:[0-9a-f]{64}$/);
+    assert.equal(hashWorktreeContent(tmpRepo, "src/auth/deleted.ts"), "missing");
+    assert.equal(hashWorktreeContent(tmpRepo, "../outside.txt"), null);
+    assert.equal(hashWorktreeContent(tmpRepo, "src"), null, "directories have no content identity");
+
+    // Re-create the untracked file for the measurement checks below.
+    fs.mkdirSync(path.join(tmpRepo, "src", "utils"), { recursive: true });
+    fs.writeFileSync(path.join(tmpRepo, "src", "utils", "hello.js"), "export const x = 1;\nexport const y = 2;\n");
+
+    // Direct unit check on measureUntrackedFile & dedup helpers.
+    const measured = measureUntrackedFile(tmpRepo, "src/utils/hello.js");
+    assert.equal(measured.added, 2);
+    assert.equal(measured.binary, false);
+    assert.equal(measureUntrackedFile(tmpRepo, "../outside.txt").added, null);
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Integration: a dirty submodule is identified, so an unchanged tree is
+// deduplicated and a new edit inside the submodule re-fires the gate.
+// ---------------------------------------------------------------------------
+
+{
+  const hookPath = fileURLToPath(new URL("./stop-review-gate.mjs", import.meta.url));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "stop-review-gate-sub-"));
+  const gitIn = (dir, ...args) =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const initRepo = (dir) => {
+    fs.mkdirSync(dir, { recursive: true });
+    gitIn(dir, "init", "-q");
+    gitIn(dir, "config", "user.email", "test@example.com");
+    gitIn(dir, "config", "user.name", "Test");
+  };
+  try {
+    const libRepo = path.join(base, "lib");
+    initRepo(libRepo);
+    fs.writeFileSync(path.join(libRepo, "util.js"), "export const u = 1;\n");
+    gitIn(libRepo, "add", ".");
+    gitIn(libRepo, "commit", "-q", "-m", "lib");
+
+    const superRepo = path.join(base, "super");
+    initRepo(superRepo);
+    fs.writeFileSync(path.join(superRepo, "README.md"), "super\n");
+    gitIn(superRepo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", libRepo, "vendor/lib");
+    gitIn(superRepo, "commit", "-q", "-m", "add submodule");
+
+    const runSuper = (sessionId) =>
+      execFileSync(process.execPath, [hookPath], {
+        encoding: "utf8",
+        input: JSON.stringify({ session_id: sessionId, stop_hook_active: false }),
+        env: { ...process.env, CLAUDE_PROJECT_DIR: superRepo },
+      }).trim();
+
+    const subFile = path.join(superRepo, "vendor", "lib", "util.js");
+    fs.writeFileSync(subFile, "export const u = 2;\n");
+    assert.match(hashWorktreeContent(superRepo, "vendor/lib"), /^submodule:[0-9a-f]{64}$/);
+
+    const firstOut = runSuper("sess-sub");
+    assert.notEqual(firstOut, "", "dirty submodule fires the gate");
+    assert.equal(runSuper("sess-sub"), "", "unchanged dirty submodule is deduplicated");
+    fs.writeFileSync(subFile, "export const u = 3;\n");
+    assert.notEqual(runSuper("sess-sub"), "", "a new edit inside the submodule re-fires the gate");
+
+    // Untracked file content changes inside the submodule must re-fire the gate (4974275750).
+    const subDir = path.join(superRepo, "vendor", "lib");
+    const subUntracked = path.join(subDir, "untracked.js");
+    fs.writeFileSync(subUntracked, "a\n");
+    const hUntA = hashWorktreeContent(superRepo, "vendor/lib");
+    const untFirstOut = runSuper("sess-sub-untracked");
+    assert.notEqual(untFirstOut, "");
+    assert.equal(runSuper("sess-sub-untracked"), "", "unchanged untracked submodule file deduplicates");
+    fs.writeFileSync(subUntracked, "b\n");
+    const hUntB = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.notEqual(hUntA, hUntB, "untracked content change inside submodule must change identity");
+    assert.notEqual(runSuper("sess-sub-untracked"), "", "untracked edit in submodule re-fires gate");
+    fs.rmSync(subUntracked);
+
+    // Staged index changes inside the submodule with worktree restored to HEAD must differ (4974275759b).
+    fs.writeFileSync(subFile, "export const u = 10;\n");
+    gitIn(subDir, "add", "util.js");
+    fs.writeFileSync(subFile, "export const u = 1;\n");
+    const hIdxA = hashWorktreeContent(superRepo, "vendor/lib");
+    fs.writeFileSync(subFile, "export const u = 20;\n");
+    gitIn(subDir, "add", "util.js");
+    fs.writeFileSync(subFile, "export const u = 1;\n");
+    const hIdxB = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.notEqual(hIdxA, hIdxB, "distinct staged submodule index blobs must change identity");
+    gitIn(subDir, "reset", "-q", "--hard", "HEAD");
+
+    // textconv must not hide content changes in the submodule diff (4974275759a).
+    fs.writeFileSync(path.join(subDir, ".gitattributes"), "*.txt diff=const\n");
+    fs.writeFileSync(path.join(subDir, "note.txt"), "same prefix init\n");
+    gitIn(subDir, "add", ".gitattributes", "note.txt");
+    gitIn(subDir, "commit", "-q", "-m", "add textconv fixture");
+    const nodeFwd = process.execPath.replace(/\\/g, "/");
+    gitIn(subDir, "config", "diff.const.textconv", `"${nodeFwd}" -e "process.stdout.write('const')"`);
+    fs.writeFileSync(path.join(subDir, "note.txt"), "same prefix old\n");
+    const hTcA = hashWorktreeContent(superRepo, "vendor/lib");
+    fs.writeFileSync(path.join(subDir, "note.txt"), "same prefix new\n");
+    const hTcB = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.notEqual(hTcA, hTcB, "textconv must not mask submodule diff changes");
+
+    // A plain directory without its own `.git` has no identity.
+    fs.mkdirSync(path.join(superRepo, "plain-dir"));
+    assert.equal(hashWorktreeContent(superRepo, "plain-dir"), null);
+    assert.equal(hashWorktreeContent(superRepo, "."), null, "the repository root has no identity");
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Integration: modified nested submodules contribute their identity (4991658702).
+// ---------------------------------------------------------------------------
+
+{
+  const hookPath = fileURLToPath(new URL("./stop-review-gate.mjs", import.meta.url));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "stop-review-gate-nested-sub-"));
+  const gitIn = (dir, ...args) =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const initRepo = (dir) => {
+    fs.mkdirSync(dir, { recursive: true });
+    gitIn(dir, "init", "-q");
+    gitIn(dir, "config", "user.email", "test@example.com");
+    gitIn(dir, "config", "user.name", "Test");
+  };
+  try {
+    const nestedRepo = path.join(base, "nested");
+    initRepo(nestedRepo);
+    fs.writeFileSync(path.join(nestedRepo, "file.js"), "a\n");
+    gitIn(nestedRepo, "add", ".");
+    gitIn(nestedRepo, "commit", "-q", "-m", "nested");
+
+    const libRepo = path.join(base, "lib");
+    initRepo(libRepo);
+    fs.writeFileSync(path.join(libRepo, "util.js"), "u\n");
+    gitIn(libRepo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", nestedRepo, "nested");
+    gitIn(libRepo, "add", ".");
+    gitIn(libRepo, "commit", "-q", "-m", "lib");
+
+    const superRepo = path.join(base, "super");
+    initRepo(superRepo);
+    fs.writeFileSync(path.join(superRepo, "README.md"), "super\n");
+    gitIn(superRepo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", libRepo, "vendor/lib");
+    gitIn(superRepo, "commit", "-q", "-m", "super");
+    gitIn(superRepo, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive", "-q");
+
+    const runSuper = (sessionId) =>
+      execFileSync(process.execPath, [hookPath], {
+        encoding: "utf8",
+        input: JSON.stringify({ session_id: sessionId, stop_hook_active: false }),
+        env: { ...process.env, CLAUDE_PROJECT_DIR: superRepo },
+      }).trim();
+
+    const nestedFile = path.join(superRepo, "vendor", "lib", "nested", "file.js");
+    fs.writeFileSync(nestedFile, "b\n");
+    const hB = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.match(hB, /^submodule:[0-9a-f]{64}$/);
+    assert.notEqual(runSuper("sess-nested"), "", "dirty nested submodule fires gate");
+    assert.equal(runSuper("sess-nested"), "", "unchanged nested submodule deduplicates");
+
+    fs.writeFileSync(nestedFile, "c\n");
+    const hC = hashWorktreeContent(superRepo, "vendor/lib");
+    assert.notEqual(hB, hC, "edits inside nested submodule must change identity");
+    assert.notEqual(runSuper("sess-nested"), "", "new edit inside nested submodule re-fires gate");
+
+    const nestedGitFile = path.join(superRepo, "vendor", "lib", "nested", ".git");
+    const nestedGitBak = path.join(superRepo, "vendor", "lib", "nested", ".git.bak");
+    fs.renameSync(nestedGitFile, nestedGitBak);
+    try {
+      fs.writeFileSync(nestedGitFile, "gitdir: /nonexistent-nested-gitdir\n");
+      assert.equal(hashWorktreeContent(superRepo, "vendor/lib"), null, "unidentifiable nested submodule fails closed");
+    } finally {
+      fs.rmSync(nestedGitFile, { force: true });
+      fs.renameSync(nestedGitBak, nestedGitFile);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprint: unknown content identity never deduplicates; different content
+// produces a different fingerprint even with identical status and numstat.
+// ---------------------------------------------------------------------------
+
+{
+  const status = " M src/auth/check.js\0";
+  const numstat = "1\t1\tsrc/auth/check.js\0";
+  const fpA = computeWorktreeFingerprint(status, numstat, [], {
+    contentIdentities: [{ path: "src/auth/check.js", identity: "sha256:aa" }],
+  });
+  const fpB = computeWorktreeFingerprint(status, numstat, [], {
+    contentIdentities: [{ path: "src/auth/check.js", identity: "sha256:bb" }],
+  });
+  assert.ok(fpA && fpB);
+  assert.notEqual(fpA, fpB);
+  assert.notEqual(
+    fpA,
+    computeWorktreeFingerprint(status, numstat, [], {
+      stagedRaw: ":100644 100644 aaaa bbbb M\0src/auth/check.js\0",
+      contentIdentities: [{ path: "src/auth/check.js", identity: "sha256:aa" }],
+    }),
+    "staged blob ids are part of the fingerprint",
+  );
+  // Executable mode changes with identical file bytes must change the fingerprint (4974275764).
+  assert.notEqual(
+    computeWorktreeFingerprint(" M auth/run.sh\0", "1\t1\tauth/run.sh\0", [], {
+      unstagedRaw: ":100644 100644 aaaa bbbb M\0auth/run.sh\0",
+      contentIdentities: [{ path: "auth/run.sh", identity: "sha256:aa" }],
+    }),
+    computeWorktreeFingerprint(" M auth/run.sh\0", "1\t1\tauth/run.sh\0", [], {
+      unstagedRaw: ":100644 100755 aaaa bbbb M\0auth/run.sh\0",
+      contentIdentities: [{ path: "auth/run.sh", identity: "sha256:aa" }],
+    }),
+    "unstaged raw mode changes are part of the fingerprint",
+  );
+  if (process.platform !== "win32") {
+    const modeTmp = fs.mkdtempSync(path.join(os.tmpdir(), "stop-review-gate-mode-"));
+    try {
+      const shPath = path.join(modeTmp, "run.sh");
+      fs.writeFileSync(shPath, "#!/bin/sh\necho hi\n");
+      fs.chmodSync(shPath, 0o644);
+      const id644 = hashWorktreeContent(modeTmp, "run.sh");
+      fs.chmodSync(shPath, 0o755);
+      const id755 = hashWorktreeContent(modeTmp, "run.sh");
+      assert.notEqual(id644, id755, "chmod 0644->0755 must change content identity on POSIX");
+    } finally {
+      fs.rmSync(modeTmp, { recursive: true, force: true });
+    }
+  }
+  assert.equal(
+    computeWorktreeFingerprint(status, numstat, [], {
+      contentIdentities: [{ path: "src/auth/check.js", identity: null }],
+    }),
+    "",
+    "unknown content identity must disable dedup",
+  );
+  assert.equal(shouldSuppressDuplicateGate("/nonexistent/state.json", "", ROUTES.SECURITY), false);
+}
+
+// ---------------------------------------------------------------------------
+// Distinct POSIX raw paths that normalize identically must not collide (4974275774).
+// ---------------------------------------------------------------------------
+
+{
+  const statusChanges = parsePorcelainZ("?? docs/guide.md\0?? docs\\guide.md\0");
+  statusChanges[0].added = 1;
+  statusChanges[0].deleted = 0;
+  statusChanges[0].binary = false;
+  statusChanges[1].added = 501;
+  statusChanges[1].deleted = 0;
+  statusChanges[1].binary = false;
+  const merged = buildChangeRecords(statusChanges, []);
+  assert.equal(merged.length, 2, "distinct raw paths must remain separate records");
+  assert.equal(_route(merged), ROUTES.STANDARD);
+
+  const numstatRecords = parseNumstatZ("1\t0\tdocs/guide.md\0");
+  const backslashOnly = parsePorcelainZ("?? docs\\guide.md\0");
+  backslashOnly[0].added = 501;
+  backslashOnly[0].deleted = 0;
+  backslashOnly[0].binary = false;
+  const mixed = buildChangeRecords(backslashOnly, numstatRecords);
+  assert.equal(mixed.length, 2, "raw untracked path must not collide with tracked slash path");
+  assert.equal(_route(mixed), ROUTES.STANDARD);
+}
+
+// ---------------------------------------------------------------------------
+// Porcelain keeps Git's original path for filesystem access.
+// ---------------------------------------------------------------------------
+
+assert.deepEqual(parsePorcelainZ("?? docs\\guide.md\0"), [
+  { path: "docs/guide.md", status: "??", untracked: true, rawPath: "docs\\guide.md" },
+]);
+assert.equal(parsePorcelainZ(" M docs/guide.md\0")[0].rawPath, undefined);
+
+// ---------------------------------------------------------------------------
+// Token data files the permissions deny also take the blocking security route.
+// ---------------------------------------------------------------------------
+
+for (const p of [
+  ".token",
+  "config/.token",
+  "keys/api.token",
+  "config/github-token.yml",
+  "config/client-secret.ini",
+  "config/db-credentials.conf",
+  "config/credentials.properties",
+  "config/secret.xml",
+  "config/token.dat",
+  "config/api_token",
+  "config/oauth-token",
+  "config/.secrets",
+  "config/.credentials",
+  "config/.tokens",
+]) {
+  assert.equal(isSecurityPath(p), true, `expected security path: ${p}`);
+  assert.equal(_route([_rec(p, { added: 1, deleted: 0 })]), ROUTES.SECURITY, `expected security route: ${p}`);
+}
+for (const p of ["src/lexer/tokenizer.ts", "src/styles/design-tokens.css", "docs/secret-management-guide.md"]) {
+  assert.equal(isSecurityPath(p), false, `expected non-security path: ${p}`);
+}
+
+// Invoking the hook through a symlinked/junctioned directory still runs main().
+{
+  const hookPath = fileURLToPath(new URL("./stop-review-gate.mjs", import.meta.url));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stop-review-gate-link-"));
+  try {
+    const linkDir = path.join(tmp, "hooks-link");
+    fs.symlinkSync(path.dirname(hookPath), linkDir, process.platform === "win32" ? "junction" : "dir");
+    const repo = path.join(tmp, "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    execFileSync("git", ["-C", repo, "config", "user.email", "test@example.com"]);
+    execFileSync("git", ["-C", repo, "config", "user.name", "Test"]);
+    fs.writeFileSync(path.join(repo, "a.js"), "1\n");
+    execFileSync("git", ["-C", repo, "add", "."]);
+    execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
+    fs.writeFileSync(path.join(repo, "a.js"), "2\n");
+    const out = execFileSync(process.execPath, [path.join(linkDir, path.basename(hookPath))], {
+      encoding: "utf8",
+      input: JSON.stringify({ session_id: "sess-link", stop_hook_active: false }),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: repo },
+    }).trim();
+    assert.notEqual(out, "", "hook invoked via symlink/junction must emit gate output");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 

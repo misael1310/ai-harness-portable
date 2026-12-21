@@ -115,8 +115,11 @@ OpenCode, and Cursor. Tool entry points (`CLAUDE.md`, `AGENTS.md`,
 `opencode.json` `fix` prompt, `.cursor/rules/code-edit-review-gate.mdc`) and the
 Claude Code `Stop` hook all reference this section.
 
-**When the gate runs.** After any code edit (source files, build configs, hooks,
-settings, or `.ai` workspace policy files) and before the final response. The
+**When the gate runs.** Only when the user asks for a review, or before the final
+response when the change is high-risk: it touches auth, secrets, dependencies,
+CI/CD, deployment, data or migrations, or harness files, or it is large enough to
+hit the architecture trigger. Ordinary source, docs, and test changes take route
+`none`: run the project's checks and finish without invoking a review subagent. The
 router classifies the whole dirty worktree, not only the current turn.
 
 **Router inputs.** Use only trusted git metadata. Pin copy/rename detection for
@@ -150,10 +153,7 @@ change:
 
 | Route | Trigger |
 |---|---|
-| `none` | Every changed path is on the skip allowlist |
-| `cheap_review` | Every remaining path is `isCheapPath`, and counts are within `CHEAP_MAX_FILES=3` / `CHEAP_MAX_LINES=150` |
-| `standard_review` | Default for normal source/config changes below every targeted-route trigger |
-| `targeted_tests` | Every remaining path is `isTestPath` and no high-risk dimension is present |
+| `none` | No route below applies: ordinary source, docs, and test changes, and paths on the skip allowlist |
 | `targeted_data_integrity` | `isDataIntegrityPath` matches and exactly one high-risk dimension is present |
 | `targeted_security` | `isSecurityPath` (`SECURITY_PATHS`) matches and exactly one high-risk dimension is present |
 | `targeted_architecture` | Architecture magnitude/boundary trigger fires and exactly one high-risk dimension is present |
@@ -164,8 +164,8 @@ The high-risk dimensions are harness, data-integrity, security, and architecture
 They accumulate independently across all changed paths — a single path matching
 two of them (e.g. a harness path that is also a data-integrity path) counts as
 two and selects `full_gate` by itself. A path matching harness, data-integrity,
-or security is never classified as `none`, `cheap_review`, `standard_review`, or
-`targeted_tests`; it always selects its targeted route or `full_gate`.
+or security is never classified as `none`; it always selects its targeted route or
+`full_gate`.
 
 **Path categories (canonical; mirrored in `stop-review-gate.mjs` as named
 constants).** Checked in this order — allowlist, then harness, then data
@@ -224,8 +224,6 @@ magnitude are computed over whatever remains after removing cheap and test paths
   `tests/**`, `**/jest.config.*`, `**/vitest.config.*`, `**/playwright.config.*`.
 - **`isCheapPath`** — `docs/**`, `*.md`/`*.mdx` at any depth, `LICENSE*`,
   `NOTICE*`, `CHANGELOG*`. Root `README*.md` is cheap-eligible, not allowlisted.
-  If every remaining path is cheap-eligible but file/line counts exceed the cheap
-  thresholds, the route is `standard_review`, not `cheap_review`.
 - **Architecture eligibility and magnitude** — any changed path not classified
   cheap or test is architecture-eligible; docs and test paths never contribute to
   architecture magnitude. Architecture triggers on `ARCH_MIN_FILES=11` eligible
@@ -250,37 +248,26 @@ magnitude are computed over whatever remains after removing cheap and test paths
 
 **Blocking vs advisory.** `decision: "block"` (hard floor): `targeted_security`,
 `targeted_data_integrity`, `targeted_agent_harness`, `full_gate`. Advisory
-`additionalContext` only: `cheap_review`, `standard_review`, `targeted_tests`,
-`targeted_architecture`.
+`additionalContext` only: `targeted_architecture`.
 
 **Reviewer mapping.**
 
 | Route | Required review |
 |---|---|
 | `none` | none |
-| `cheap_review` | `coding-best-practices-review`, `project-conventions` |
-| `standard_review` | `coding-best-practices-review`, `owasp-top-10-review`, `project-conventions` |
-| `targeted_tests` | `coding-best-practices-review` (command/network/secret/dependency checks; escalate security findings), `project-conventions` |
 | `targeted_data_integrity` | `data-integrity-review`, `security-review`, `owasp-top-10-review`, `project-conventions` |
 | `targeted_security` | `security-review`, `owasp-top-10-review`, `project-conventions` |
 | `targeted_architecture` | `architecture-review`, `coding-best-practices-review`, `owasp-top-10-review`, `project-conventions` |
 | `targeted_agent_harness` | `security-review`, `architecture-review`, `owasp-top-10-review`, `project-conventions`; the main agent then runs the `.claude/commands/harness-check.md` protocol |
 | `full_gate` | All applicable blocking reviewers above; `coding-best-practices-review` runs too but stays advisory |
 
-`project-conventions` runs on every non-`none` route. `cheap_review` and
-`targeted_tests` are the only non-`none` routes without an unconditional
-`owasp-top-10-review`: a path with any higher-risk category is classified into
-its targeted route or `full_gate` before the cheap or test-only rule can apply,
-so a genuinely cheap-docs or tests-only change is what reaches these two routes.
+`project-conventions` and `owasp-top-10-review` run on every non-`none` route.
 
-**Explicit security-floor reversal.** This removes the prior invariant "keep
-OWASP app-security review non-optional for every non-`none` route" for
-`cheap_review` and `targeted_tests` only, because `cheap_review` is now
-restricted to explicit low-risk docs-only paths under a hard size cap and
-`targeted_tests` only applies when no higher-risk path is present. Every other
-non-`none` route keeps `owasp-top-10-review`, and the hard-floor routes keep
-`decision: "block"`. If you maintain a project-specific decision log, record
-this reversal there — it is a deliberate scope narrowing, not an oversight.
+**Why ordinary changes have no automatic reviewer.** Reviewing every small edit
+multiplied time and cost without a measured quality gain. The accepted trade-off is
+that an ordinary change no longer gets an automatic OWASP or Clean Code pass. The main
+agent still follows `.ai/CONVENTIONS.md` and runs the project's checks, and every
+reviewer stays available on request.
 
 **Claude Code floor.** `.claude/hooks/stop-review-gate.mjs` forces one re-prompt
 with `decision: "block"` for any hard-floor route, exits cleanly when
@@ -296,9 +283,7 @@ counts only; it never echoes raw changed paths or diff text.
 **OpenCode/Cursor floor.** OpenCode has no Stop hook configured here. Cursor
 supports `.cursor/hooks.json` and (when enabled) third-party `.claude/settings.json`
 hooks with explicit `"matcher"` entries, though this repo does not ship a native
-`.cursor/hooks.json` yet. Their entry points run the same nine-route taxonomy as
-prose and keep `owasp-top-10-review` non-optional for every route except
-`cheap_review` and `targeted_tests`.
+`.cursor/hooks.json` yet. Their entry points run the same taxonomy as prose.
 
 **Subagents (read-only, invoked in parallel).**
 

@@ -1,6 +1,6 @@
 ---
 name: coding-best-practices-review
-description: Use this agent after code edits, draft implementations, or pull-request work to run the Clean Code review gate for naming, complexity, readability, maintainability, magic literals, DRY/KISS, and error handling.
+description: Use this agent only when the user asks for it or the post-edit review gate selects it. Clean Code review for naming, complexity, readability, maintainability, magic literals, DRY/KISS, and error handling.
 model: inherit
 color: blue
 tools: ["Read", "Grep", "Glob"]
@@ -27,7 +27,7 @@ Invoke this agent when:
 3. **Magic Numbers & Strings**: Scan for hardcoded literals. Suggest extracting them into named constants or enums.
 4. **DRY & KISS**: Identify duplicated logic and suggest extraction. If a clever one-liner is unreadable, suggest breaking it down into simple, explicit steps.
 5. **Error Handling**: Ensure errors are not swallowed (`catch (e) { console.log(e); }`). Enforce proper throwing, wrapping, and logging of exceptions.
-6. **Targeted-Test Security Floor**: For `targeted_tests`, check changed tests for new shell
+6. **Targeted-Test Security Floor**: When tests changed, check them for new shell
    commands, network calls, secret-like fixtures, and dependency changes. Escalate any
    security finding instead of treating it as a style issue.
 

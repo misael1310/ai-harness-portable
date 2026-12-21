@@ -1,5 +1,5 @@
 ---
-description: Run the Clean Code review gate after qualifying code edits for naming, complexity, readability, maintainability, magic literals, DRY/KISS, and error handling.
+description: Clean Code review, only when the user asks for it or the post-edit review gate selects it. Covers naming, complexity, readability, maintainability, magic literals, DRY/KISS, and error handling.
 permission:
   edit: deny
   bash: deny
@@ -21,7 +21,7 @@ Review recently modified or newly created code only. Do not edit files. Do not r
 3. Magic Numbers & Strings: Suggest extracting hardcoded literals into named constants.
 4. DRY & KISS: Identify duplication and overly clever code.
 5. Error Handling: Ensure errors are not swallowed and logging is appropriate.
-6. Targeted-Test Security Floor: For `targeted_tests`, check changed tests for new shell
+6. Targeted-Test Security Floor: When tests changed, check them for new shell
    commands, network calls, secret-like fixtures, and dependency changes; escalate security
    findings instead of treating them as style issues.
 

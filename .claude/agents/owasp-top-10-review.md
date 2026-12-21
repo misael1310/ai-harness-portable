@@ -1,6 +1,6 @@
 ---
 name: owasp-top-10-review
-description: Use this agent after code edits that touch URLs, query parameters, postMessage, DOM input, auth, storage, network calls, filesystem access, shell commands, dependencies, or CI/CD to run the OWASP Top 10 review gate.
+description: Use this agent only when the user asks for it or the post-edit review gate selects it. OWASP Top 10 review of URLs, query parameters, postMessage, DOM input, auth, storage, network calls, filesystem access, shell commands, dependencies, or CI/CD.
 model: inherit
 color: red
 tools: ["Read", "Grep", "Glob"]

@@ -15,8 +15,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const CHEAP_MAX_FILES = 3;
-export const CHEAP_MAX_LINES = 150;
 export const ARCH_MIN_FILES = 11;
 export const ARCH_MIN_LINES = 501;
 export const UNTRACKED_MAX_BYTES = 256 * 1024;
@@ -41,9 +39,6 @@ const MIN_PORCELAIN_ENTRY_LENGTH = 4;
 
 export const ROUTES = Object.freeze({
   NONE: "none",
-  CHEAP: "cheap_review",
-  STANDARD: "standard_review",
-  TESTS: "targeted_tests",
   DATA_INTEGRITY: "targeted_data_integrity",
   SECURITY: "targeted_security",
   ARCHITECTURE: "targeted_architecture",
@@ -225,13 +220,6 @@ const CHEAP_GLOBS = Object.freeze([
 
 const REVIEWERS = Object.freeze({
   [ROUTES.NONE]: [],
-  [ROUTES.CHEAP]: ["coding-best-practices-review", "project-conventions"],
-  [ROUTES.STANDARD]: [
-    "coding-best-practices-review",
-    "owasp-top-10-review",
-    "project-conventions",
-  ],
-  [ROUTES.TESTS]: ["coding-best-practices-review", "project-conventions"],
   [ROUTES.DATA_INTEGRITY]: [
     "data-integrity-review",
     "security-review",
@@ -546,7 +534,6 @@ function _emptyCounts() {
   return {
     files: 0,
     trackedLines: 0,
-    cheapSize: 0,
     harness: 0,
     dataIntegrity: 0,
     security: 0,
@@ -644,21 +631,8 @@ export function classifyRoute(records, options = {}) {
     return { route: ROUTES.ARCHITECTURE, reviewers: REVIEWERS[ROUTES.ARCHITECTURE], counts };
   }
 
-  const allTest = nonAllowlisted.every((r) => r.paths.every(isTestPath));
-  if (allTest) {
-    return { route: ROUTES.TESTS, reviewers: REVIEWERS[ROUTES.TESTS], counts };
-  }
-
-  const allCheap = nonAllowlisted.every((r) => r.paths.every(isCheapPath));
-  if (allCheap) {
-    const withinCheapThresholds = fileCount <= CHEAP_MAX_FILES && lineCount <= CHEAP_MAX_LINES;
-    counts.cheapSize = withinCheapThresholds ? 1 : 0;
-    if (withinCheapThresholds) {
-      return { route: ROUTES.CHEAP, reviewers: REVIEWERS[ROUTES.CHEAP], counts };
-    }
-  }
-
-  return { route: ROUTES.STANDARD, reviewers: REVIEWERS[ROUTES.STANDARD], counts };
+  // Ordinary source, docs, and test changes need no automatic reviewer.
+  return { route: ROUTES.NONE, reviewers: REVIEWERS[ROUTES.NONE], counts };
 }
 
 const GIT_TIMEOUT_MS = 5000;
@@ -970,7 +944,6 @@ function _countsText(counts) {
   return [
     `files=${counts.files}`,
     `tracked_lines=${counts.trackedLines}`,
-    `cheap_size=${counts.cheapSize}`,
     `harness=${counts.harness}`,
     `data_integrity=${counts.dataIntegrity}`,
     `security=${counts.security}`,

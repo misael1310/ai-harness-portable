@@ -43,6 +43,7 @@ post-edit review gate, and Context7-aware conventions.
 ├── opencode.json                   # OpenCode config + CodeGraph MCP
 ├── install.ps1                     # Windows PowerShell installer
 ├── install.sh                      # POSIX bash installer
+├── install.test.mjs                # Installer tests (node install.test.mjs), not copied
 ├── .gitignore.harness-suggested    # Suggested .gitignore additions
 └── README.md                       # This file
 ```
@@ -85,6 +86,8 @@ Both installers:
 
 - Detect every file that would collide with the destination and refuse to copy
   unless `--force` / `-Force` is supplied.
+- Never overwrite existing project memory, even with `--force` / `-Force`: every
+  top-level `.ai/*.md` file except `HARNESS.md`, plus `.ai/.harness-state.json`.
 - Print every colliding path before asking for confirmation.
 - Refuse if source and destination resolve to the same path.
 - Never modify the destination project's `.gitignore` (see "Suggested gitignore"
@@ -209,10 +212,16 @@ existing project:
 # Diff before applying
 ./install.sh --destination /path/to/project --dry-run
 
-# Force-overwrite the canonical files (your project-specific edits to
-# AGENT_HANDOFF.md, DECISIONS.md, PROJECT_CONTEXT.md etc. will be replaced)
+# Update the harness files. Project memory (AGENT_HANDOFF.md, DECISIONS.md,
+# PROJECT_CONTEXT.md, CONVENTIONS.md, SECURITY_RULES.md, etc.) is kept.
 ./install.sh --destination /path/to/project --force
 ```
+
+Other harness files are replaced, including `CLAUDE.md`, `AGENTS.md`,
+`.claude/settings.json`, and `opencode.json`. If you customized them, commit first
+and review the diff afterwards. New default rules in `CONVENTIONS.md` and
+`SECURITY_RULES.md` are not merged for you: compare those two files with the kit.
+To reset a memory file to its template, delete it before updating.
 
 For surgical updates of individual files, copy them by hand. The installer
 intentionally has no per-file selector — that would invite drift.

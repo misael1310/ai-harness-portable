@@ -104,17 +104,18 @@ try {
       const total = countFiles(dir);
       fs.rmSync(`${dir}/.ai/TASK_LOG.md`);
       fs.writeFileSync(`${dir}/.ai/AGENT_HANDOFF.md`, "finished task 4711\n");
-      const child = spawn(exe, args(dir, ["force"]), { cwd: ROOT });
+      // The timeout turns an installer that never gets this far into a failure, not a hang.
+      const child = spawn(exe, args(dir, ["force"]), { cwd: ROOT, timeout: 60_000 });
       let out = "";
       const closed = new Promise((resolve) => child.on("close", resolve));
-      // opencode.json is the last collision listed; after it the installer waits for input.
-      const listed = new Promise((resolve) =>
+      // Planning is over once this is printed, and nothing is written before the confirmation.
+      const planned = new Promise((resolve) =>
         child.stdout.on("data", (data) => {
           out += data;
-          if (out.includes("- opencode.json")) resolve();
+          if (out.includes("Project memory found")) resolve();
         }),
       );
-      await Promise.race([listed, closed]);
+      await Promise.race([planned, closed]);
       const rotate = spawnSync("node", [`${dir}/.ai/scripts/rotate-handoff.mjs`]);
       child.stdin.end("overwrite\n");
       assert.equal(await closed, 0, "update exit code");
@@ -143,18 +144,27 @@ try {
     });
 
     if (exe === "bash") {
-      // An exported function makes find fail, as an unreadable kit folder would.
+      // Exported functions stand in for commands that fail on a real machine.
       await check("listing-failure", async (dir) => {
-        const env = { ...process.env, "BASH_FUNC_find%%": '() { command find "$@"; return 1; }' };
+        const env = { ...process.env, "BASH_FUNC_find%%": '() { command find "$@"; [[ "$*" != *-print0* ]]; }' };
         assert.notEqual(install(dir, [], { env }).status, 0, "install exit code");
         assert.deepEqual(fs.readdirSync(dir), []);
+      });
+      await check("interrupted-memory-write", async (dir) => {
+        const env = { ...process.env, "BASH_FUNC_cat%%": "() { printf partial; return 1; }" };
+        assert.notEqual(install(dir, [], { env }).status, 0, "install exit code");
+        const partial = fs
+          .readdirSync(`${dir}/.ai`)
+          .filter((name) => MEMORY.includes(`.ai/${name}`))
+          .filter((name) => fs.readFileSync(`${dir}/.ai/${name}`, "utf8") === "partial");
+        assert.deepEqual(partial, [], "leaves no partial memory file to be kept later");
       });
     } else {
       // A PowerShell drive resolves to a provider path that .NET file APIs cannot use.
       await check("powershell-drive-destination", async (dir) => {
         const result = spawnSync(exe, [
           "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-          `New-PSDrive -Name harnesstest -PSProvider FileSystem -Root '${dir}' | Out-Null; ` +
+          `New-PSDrive -Name harnesstest -PSProvider FileSystem -Root '${dir.replaceAll("'", "''")}' | Out-Null; ` +
             "& ./install.ps1 -Destination harnesstest:\\; exit $LASTEXITCODE",
         ], { cwd: ROOT, encoding: "utf8" });
         assert.ok(fs.existsSync(`${dir}/CLAUDE.md`), "installs through the drive");

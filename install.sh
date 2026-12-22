@@ -104,11 +104,12 @@ files=()
 for entry in "${ENTRIES[@]}"; do
   src="$SOURCE_DIR/$entry"
   if [[ -d "$src" ]]; then
-    # set -e cannot see find failing inside <( ), so let it fail here first.
-    find "$src" -type f >/dev/null
+    # set -e cannot see find failing inside <( ), so the marker is sent only on success.
+    listed=0
     while IFS= read -r -d '' f; do
-      files+=("$entry/${f#"$src"/}")
-    done < <(find "$src" -type f -print0)
+      if [[ "$f" == listed ]]; then listed=1; else files+=("$entry/${f#"$src"/}"); fi
+    done < <(find "$src" -type f -print0 && printf 'listed\0')
+    [[ $listed -eq 1 ]] || { err "Could not list $src"; exit 1; }
   elif [[ -e "$src" ]]; then
     files+=("$entry")
   fi
@@ -178,6 +179,8 @@ for rel in "${to_copy[@]}"; do
       continue
     fi
     if [[ $status -ne 0 ]]; then
+      # Status 2: this run created the file, so do not leave it to be kept as memory.
+      if [[ $status -eq 2 ]]; then rm -f -- "$dst"; fi
       err "Could not write $rel"
       exit 1
     fi

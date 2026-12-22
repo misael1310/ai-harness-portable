@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Single source of truth for the canonical .ai/ file set verified by the harness self-test and SessionStart hook. When adopting .ai/extras/multi-repo/, add RETRIEVAL_INDEX.md to this list.",
+  "description": "Single source of truth for the default canonical .ai/ file set verified by the harness self-test and SessionStart hook. Optional .ai/RETRIEVAL_INDEX.md (multi-repo extra) is detected automatically when present.",
   "canonical_files": [
     "PROJECT_CONTEXT.md",
     "SECURITY_RULES.md",

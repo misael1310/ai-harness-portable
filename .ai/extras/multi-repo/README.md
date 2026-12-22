@@ -21,22 +21,17 @@ communicate at runtime), not for unrelated repositories.
    sibling-repo table and trigger map to match your `.ai/RETRIEVAL_INDEX.md`.
 3. Merge the `Read(...)` allow paths from `settings-snippet.json` into
    `.claude/settings.json` `permissions.allow`. Use absolute paths for sibling repos.
-4. Update boot lists to include the new file. Add `.ai/RETRIEVAL_INDEX.md` after
-   `.ai/PROJECT_CONTEXT.md` (or wherever you prefer in the boot order):
-   - `CLAUDE.md` — boot sequence.
-   - `AGENTS.md` — boot sequence.
-   - `.cursor/rules/harness-bootstrap.mdc` — boot sequence.
-   - `opencode.json` — `instructions[]` array.
-5. Add `"RETRIEVAL_INDEX.md"` to `canonical_files` in `.ai/canonical-files.json` so the
-   session-start hook reports presence.
-6. Add `.ai/RETRIEVAL_INDEX.md` to `.claude/commands/harness-check.md` step 1 if you want
-   it checked as a required canonical file (otherwise step 1 checks it when present).
-7. Update `.ai/HARNESS.md` "Bootstrap Fallback Phrase" to list `.ai/RETRIEVAL_INDEX.md`
-   unconditionally if desired.
-8. Update the architecture map in `.ai/PROJECT_CONTEXT.md` to reference the multi-repo
-   pattern.
-9. Run `/harness-check` to confirm the new file is detected (count should bump from 9/9
-   to 10/10).
+   Note: updating the harness with `--force` / `-Force` replaces `.claude/settings.json`,
+   so re-apply these `Read(...)` entries after every forced update.
+4. Update the architecture map and runtime repository context in `.ai/PROJECT_CONTEXT.md`
+   to reference the multi-repo pattern.
+5. Run `/harness-check` (or `node .claude/hooks/session-start-status.mjs`) to confirm
+   `.ai/RETRIEVAL_INDEX.md` is detected alongside the 9 canonical files.
+
+You do not need to edit `CLAUDE.md`, `AGENTS.md`, `.cursor/rules/harness-bootstrap.mdc`,
+`opencode.json`, `.ai/canonical-files.json`, `.claude/commands/harness-check.md`, or
+`.ai/HARNESS.md`. Those kit-managed files already load or detect `.ai/RETRIEVAL_INDEX.md`
+when present and are replaced by `--force` updates.
 
 ## When NOT to adopt
 

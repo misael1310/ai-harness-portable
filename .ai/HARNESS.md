@@ -350,7 +350,7 @@ If tools conflict, `.ai/` is canonical; ambiguous canon is a `/harness-review` f
 
 If this project participates in a multi-codebase runtime, adopt
 `.ai/extras/multi-repo/` and populate `.ai/RETRIEVAL_INDEX.md` with the sibling map.
-Once adopted, each tool reads `.ai/RETRIEVAL_INDEX.md` (at session start or on demand)
+Once adopted, each tool reads `.ai/RETRIEVAL_INDEX.md` at session start
 so it knows the sibling
 repos and retrieval triggers. Before changing runtime contracts shared across siblings,
 retrieve the smallest relevant context from the affected sibling repos. Never read

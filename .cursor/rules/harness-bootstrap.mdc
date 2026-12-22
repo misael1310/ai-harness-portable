@@ -17,6 +17,8 @@ Verification: After code edits, run commands recorded in `.ai/PROJECT_CONTEXT.md
 @.ai/PROJECT_CONTEXT.md
 ```
 
+Also read `@.ai/RETRIEVAL_INDEX.md` at session start if present (multi-repo extra).
+
 ## Lazy-load on demand — read only when the task touches that area
 
 | When... | Read |
@@ -26,7 +28,6 @@ Verification: After code edits, run commands recorded in `.ai/PROJECT_CONTEXT.md
 | Handoff, self-test, maintenance, adding rules | `@.ai/HARNESS.md` |
 | Architectural decisions | `@.ai/DECISIONS.md` |
 | Exploring the codebase | `@.ai/PROJECT_CONTEXT.md` (and `@.ai/PROJECT_INDEX.md` if present) |
-| Multi-repo runtime contracts | `@.ai/RETRIEVAL_INDEX.md` (if present; multi-repo extra) |
 
 ## Harness operations — read only during those operations
 
@@ -49,7 +50,7 @@ Verification: After code edits, run commands recorded in `.ai/PROJECT_CONTEXT.md
 
 ## Lazy loading rule
 
-**Do NOT preemptively load all referenced files at session start.** Read the two
+**Do NOT preemptively load all referenced files at session start.** Read the
 session-start files above, then load others only when the task requires them.
 Files marked "if present" are optional; their absence is normal and not an error or warning. When
 a file is loaded via `@` reference, treat its content as mandatory instructions.

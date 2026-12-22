@@ -79,6 +79,11 @@ try {
     assert.equal(cleanSession.status, 0, `${exe}: clean session-start exits 0`);
     assert.match(cleanSession.stdout, /Canonical files: 9\/9 present/, `${exe}: clean session-start counts 9/9`);
     assert.doesNotMatch(cleanSession.stdout, /Missing:/, `${exe}: clean session-start reports nothing missing`);
+    assert.doesNotMatch(
+      cleanSession.stdout,
+      /RETRIEVAL_INDEX\.md/,
+      `${exe}: clean session-start omits RETRIEVAL_INDEX.md`,
+    );
 
     for (const rel of [...MEMORY, ...KIT]) edit(rel);
     for (const rel of OPTIONAL_LEGACY) {
@@ -101,8 +106,17 @@ try {
     for (const rel of [...KIT, ".ai/TASK_LOG.md"]) {
       assert.notEqual(read(rel), EDIT, `${exe}: updates or restores ${rel}`);
     }
+    const sessionStartSection = (content) => {
+      const match = content.match(/## Session start[\s\S]*?(?=\n## |$)/);
+      return match ? match[0] : "";
+    };
     for (const entry of ["CLAUDE.md", "AGENTS.md", ".cursor/rules/harness-bootstrap.mdc"]) {
       const content = read(entry);
+      assert.match(
+        sessionStartSection(content),
+        /\.ai\/RETRIEVAL_INDEX\.md.*if present/,
+        `${exe}: ${entry} loads .ai/RETRIEVAL_INDEX.md at session start if present`,
+      );
       for (const rel of OPTIONAL_LEGACY) {
         assert.match(
           content,
@@ -114,8 +128,8 @@ try {
     const opencodeCfg = JSON.parse(read("opencode.json"));
     assert.equal(
       opencodeCfg.instructions.includes(".ai/RETRIEVAL_INDEX.md"),
-      false,
-      `${exe}: opencode.json omits .ai/RETRIEVAL_INDEX.md from instructions`,
+      true,
+      `${exe}: opencode.json includes .ai/RETRIEVAL_INDEX.md in instructions`,
     );
     const updatedSession = spawnSync("node", [path.join(dest, ".claude/hooks/session-start-status.mjs")], {
       encoding: "utf8",
@@ -123,6 +137,11 @@ try {
     assert.equal(updatedSession.status, 0, `${exe}: updated session-start exits 0`);
     assert.match(updatedSession.stdout, /Canonical files: 9\/9 present/, `${exe}: updated session-start counts 9/9`);
     assert.doesNotMatch(updatedSession.stdout, /Missing:/, `${exe}: updated session-start reports nothing missing`);
+    assert.match(
+      updatedSession.stdout,
+      /Optional files present:.*\.ai\/RETRIEVAL_INDEX\.md/,
+      `${exe}: updated session-start reports optional RETRIEVAL_INDEX.md`,
+    );
 
     // Each check gets its own empty directory and reports its failure independently.
     const failedBefore = failures.length;

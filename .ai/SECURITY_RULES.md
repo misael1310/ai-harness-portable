@@ -173,7 +173,7 @@ Apply the OWASP Top 10 mindset to all web changes:
 - [ ] No dependency added without approval.
 - [ ] No sensitive files included in AI context.
 - [ ] Tests or manual verification added for security-sensitive changes.
-- [ ] Relevant sibling repositories from `.ai/RETRIEVAL_INDEX.md` checked when runtime
-      contracts can be affected.
+- [ ] If `.ai/RETRIEVAL_INDEX.md` is present (multi-repo extra adopted), relevant sibling
+      repositories checked when runtime contracts can be affected.
 - [ ] URLs parsed with `new URL()` (or language equivalent) and validated when input may
       be external.

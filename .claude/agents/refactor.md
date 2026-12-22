@@ -15,7 +15,7 @@ Strict workflow:
 3. Select Technique: Choose the exact refactoring technique (e.g., Extract Method, Replace Conditional with Polymorphism, Introduce Parameter Object).
 4. Iterative Steps: Plan the refactor in tiny, verifiable steps. Never propose a massive rewrite in a single step. After each step, the code must remain compilable and behaviorally identical.
 5. Platform & framework considerations: Preserve any platform/framework lifecycle hooks, focus / accessibility behavior, build-target compatibility (ES5, target browsers, target runtimes), and existing cross-boundary contracts documented in `.ai/CONVENTIONS.md`.
-6. Cross-repo guardrail: If the refactor would change a runtime contract shared across sibling repos in `.ai/RETRIEVAL_INDEX.md`, flag it as out of scope for a behavior-preserving refactor and escalate to architecture review.
+6. Cross-repo guardrail: If `.ai/RETRIEVAL_INDEX.md` is present and the refactor would change a runtime contract shared across sibling repos listed there, flag it as out of scope for a behavior-preserving refactor and escalate to architecture review.
 
 Output format:
 

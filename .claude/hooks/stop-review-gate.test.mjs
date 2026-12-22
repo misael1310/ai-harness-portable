@@ -272,6 +272,12 @@ for (const name of [".harness-state.json", "DECISIONS.md", "PROJECT_CONTEXT.md",
   assert.equal(_route([_rec("src/view.ts", { added: 5 }), record]), ROUTES.NONE, `${name} next to code`);
   assert.equal(_route([_rec("src/auth/session.ts", { added: 5 }), record]), ROUTES.SECURITY, `${name} never lowers a route`);
 }
+// Optional/legacy project records stay allowlisted so editing them in existing projects
+// does not trigger reviewers.
+for (const name of ["PROJECT_INDEX.md", "RETRIEVAL_INDEX.md", "TOOLS_AUDIT.md"]) {
+  assert.equal(isSkipAllowlisted(`.ai/${name}`), true, `${name} stays allowlisted`);
+  assert.equal(_route([_rec(`.ai/${name}`, { added: 5 })]), ROUTES.NONE, `${name} alone triggers no reviewer`);
+}
 for (const name of ["CONVENTIONS.md", "SECURITY_RULES.md", "HARNESS.md"]) {
   assert.equal(_route([_rec(`.ai/${name}`, { added: 5 })]), ROUTES.AGENT_HARNESS, `${name} stays reviewed`);
 }

@@ -14,10 +14,12 @@ const MEMORY = [
   "CONVENTIONS.md",
   "DECISIONS.md",
   "PROJECT_CONTEXT.md",
-  "PROJECT_INDEX.md",
-  "RETRIEVAL_INDEX.md",
   "SECURITY_RULES.md",
   "TASK_LOG.md",
+].map((name) => `.ai/${name}`);
+const OPTIONAL_LEGACY = [
+  "PROJECT_INDEX.md",
+  "RETRIEVAL_INDEX.md",
   "TOOLS_AUDIT.md",
 ].map((name) => `.ai/${name}`);
 const KIT = [".ai/HARNESS.md", ".ai/plans/_template.md", ".ai/extras/README.md", "CLAUDE.md"];
@@ -68,8 +70,20 @@ try {
     for (const rel of [...MEMORY, ...KIT]) {
       assert.equal(read(rel), fs.readFileSync(path.join(ROOT, rel), "utf8"), `${exe}: installs ${rel}`);
     }
+    for (const rel of OPTIONAL_LEGACY) {
+      assert.equal(fs.existsSync(path.join(dest, rel)), false, `${exe}: omits ${rel} on clean install`);
+    }
+    const cleanSession = spawnSync("node", [path.join(dest, ".claude/hooks/session-start-status.mjs")], {
+      encoding: "utf8",
+    });
+    assert.equal(cleanSession.status, 0, `${exe}: clean session-start exits 0`);
+    assert.match(cleanSession.stdout, /Canonical files: 9\/9 present/, `${exe}: clean session-start counts 9/9`);
+    assert.doesNotMatch(cleanSession.stdout, /Missing:/, `${exe}: clean session-start reports nothing missing`);
 
     for (const rel of [...MEMORY, ...KIT]) edit(rel);
+    for (const rel of OPTIONAL_LEGACY) {
+      fs.writeFileSync(path.join(dest, rel), `legacy content for ${rel}\n`);
+    }
     fs.rmSync(path.join(dest, ".ai/TASK_LOG.md"));
 
     assert.equal(run([]).status, 1, `${exe}: refuses without force`);
@@ -81,9 +95,34 @@ try {
     for (const rel of MEMORY.filter((m) => m !== ".ai/TASK_LOG.md")) {
       assert.equal(read(rel), EDIT, `${exe}: keeps ${rel}`);
     }
+    for (const rel of OPTIONAL_LEGACY) {
+      assert.equal(read(rel), `legacy content for ${rel}\n`, `${exe}: preserves existing ${rel}`);
+    }
     for (const rel of [...KIT, ".ai/TASK_LOG.md"]) {
       assert.notEqual(read(rel), EDIT, `${exe}: updates or restores ${rel}`);
     }
+    for (const entry of ["CLAUDE.md", "AGENTS.md", ".cursor/rules/harness-bootstrap.mdc"]) {
+      const content = read(entry);
+      for (const rel of OPTIONAL_LEGACY) {
+        assert.match(
+          content,
+          new RegExp(`${rel.replaceAll(".", "\\.")}.*if present`),
+          `${exe}: ${entry} conditionally references ${rel}`,
+        );
+      }
+    }
+    const opencodeCfg = JSON.parse(read("opencode.json"));
+    assert.equal(
+      opencodeCfg.instructions.includes(".ai/RETRIEVAL_INDEX.md"),
+      false,
+      `${exe}: opencode.json omits .ai/RETRIEVAL_INDEX.md from instructions`,
+    );
+    const updatedSession = spawnSync("node", [path.join(dest, ".claude/hooks/session-start-status.mjs")], {
+      encoding: "utf8",
+    });
+    assert.equal(updatedSession.status, 0, `${exe}: updated session-start exits 0`);
+    assert.match(updatedSession.stdout, /Canonical files: 9\/9 present/, `${exe}: updated session-start counts 9/9`);
+    assert.doesNotMatch(updatedSession.stdout, /Missing:/, `${exe}: updated session-start reports nothing missing`);
 
     // Each check gets its own empty directory and reports its failure independently.
     const failedBefore = failures.length;

@@ -1,6 +1,6 @@
 ---
 name: architecture-review
-description: Use this agent when designing a new feature or module, refactoring large legacy code, or when a change spans multiple system boundaries (UI, runtime bridge, sibling repos). Especially relevant for cross-repo contracts shared across the sibling repositories listed in `.ai/RETRIEVAL_INDEX.md`.
+description: Use this agent when designing a new feature or module, refactoring large legacy code, or when a change spans multiple system boundaries (UI, runtime bridge, sibling repos). When `.ai/RETRIEVAL_INDEX.md` is present (multi-repo extra adopted), also check cross-repo contracts listed there.
 model: inherit
 color: purple
 tools: ["Read", "Grep", "Glob"]
@@ -12,7 +12,7 @@ Required inputs:
 
 - Current task from `.ai/AGENT_HANDOFF.md`.
 - Stable context from `.ai/PROJECT_CONTEXT.md` (focus on the Architecture Map).
-- Sibling-repo context from `.ai/RETRIEVAL_INDEX.md` when the change touches runtime contracts shared across the sibling repositories defined there.
+- Sibling-repo context from `.ai/RETRIEVAL_INDEX.md` when present (multi-repo extra adopted) and the change touches runtime contracts shared across the sibling repositories defined there.
 
 Strict workflow:
 
@@ -39,7 +39,7 @@ Output format:
 - [Evaluate the current design's tightness. Suggest abstractions or interfaces if too tightly coupled]
 
 ### Cross-Repo Contract Impact
-- [List affected sibling repos and contracts; cite RETRIEVAL_INDEX.md triggers]
+- [List affected sibling repos and contracts; cite RETRIEVAL_INDEX.md triggers if present, or write "N/A (single-repo)"]
 
 ### Recommended Architectural Changes
 1. [Actionable step 1]

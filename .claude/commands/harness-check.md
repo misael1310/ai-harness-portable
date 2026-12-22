@@ -9,20 +9,21 @@ begins.
 
 Steps:
 
-1. Read these files in order and confirm they exist (default scaffold; if
-   `.ai/extras/multi-repo/` is adopted, also include `.ai/RETRIEVAL_INDEX.md`):
+1. Read these files in order and confirm they exist (default scaffold):
    - `.ai/PROJECT_CONTEXT.md`
    - `.ai/SECURITY_RULES.md`
    - `.ai/AGENT_HANDOFF.md`
    - `.ai/CONVENTIONS.md`
    - `.ai/HARNESS.md`
    - `.ai/DECISIONS.md`
-   - `.ai/PROJECT_INDEX.md`
-   - `.ai/RETRIEVAL_INDEX.md`
-   - `.ai/TOOLS_AUDIT.md`
    - `.ai/TASK_LOG.md`
    - `.ai/scripts/rotate-handoff.mjs`
    - `.ai/scripts/archive-plan.mjs`
+
+   Optional or existing files (read and report if present; do NOT treat absence as
+   missing or an error): `.ai/RETRIEVAL_INDEX.md` (when `.ai/extras/multi-repo/` is
+   adopted), `.ai/TOOLS_AUDIT.md` (created on demand when audit findings are recorded),
+   and `.ai/PROJECT_INDEX.md` (legacy projects).
 
 2. Confirm tool entry points:
    - `CLAUDE.md` (this tool's entry point)

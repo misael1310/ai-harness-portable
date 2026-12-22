@@ -20,7 +20,6 @@ const AI_DIR = path.join(REPO_ROOT, ".ai");
 const CANONICAL_MANIFEST = path.join(AI_DIR, "canonical-files.json");
 
 // If `.ai/extras/multi-repo/` is adopted, add "RETRIEVAL_INDEX.md" to the manifest.
-let CANONICAL_FILES = null;
 
 async function _loadCanonicalFiles() {
   try {
@@ -36,8 +35,6 @@ async function _loadCanonicalFiles() {
       "CONVENTIONS.md",
       "HARNESS.md",
       "DECISIONS.md",
-      "PROJECT_INDEX.md",
-      "TOOLS_AUDIT.md",
       "TASK_LOG.md",
       "scripts/rotate-handoff.mjs",
       "scripts/archive-plan.mjs",

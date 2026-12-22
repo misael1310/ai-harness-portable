@@ -3,8 +3,7 @@
   "instructions": [
     "AGENTS.md",
     ".ai/AGENT_HANDOFF.md",
-    ".ai/PROJECT_CONTEXT.md",
-    ".ai/RETRIEVAL_INDEX.md"
+    ".ai/PROJECT_CONTEXT.md"
   ],
   "permission": {
     "edit": {

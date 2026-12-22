@@ -8,9 +8,6 @@
     "CONVENTIONS.md",
     "HARNESS.md",
     "DECISIONS.md",
-    "PROJECT_INDEX.md",
-    "RETRIEVAL_INDEX.md",
-    "TOOLS_AUDIT.md",
     "TASK_LOG.md",
     "scripts/rotate-handoff.mjs",
     "scripts/archive-plan.mjs"

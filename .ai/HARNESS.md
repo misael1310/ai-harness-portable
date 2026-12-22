@@ -70,7 +70,9 @@ The first time each tool loads the harness, run the onboarding audit:
   plain prompt.
 
 Each tool audits its own setup, reports findings, and applies remediations only after
-explicit per-finding human approval. Append findings/remediations to `.ai/TOOLS_AUDIT.md`.
+explicit per-finding human approval. When there are approved findings or remediations
+to record, create `.ai/TOOLS_AUDIT.md` if missing and append them using the format in
+`.claude/commands/harness-onboard.md`.
 After onboarding, update `.ai/.harness-state.json` with `last_review_iso` and reset
 `rotation_count_since_last_review` to `0`.
 
@@ -175,9 +177,10 @@ magnitude are computed over whatever remains after removing cheap and test paths
 
 - **Skip allowlist (`none`)** — files that record or describe the project:
   `.ai/AGENT_HANDOFF.md`, `.ai/TASK_LOG.md`, `.ai/DECISIONS.md`,
-  `.ai/PROJECT_CONTEXT.md`, `.ai/PROJECT_INDEX.md`, `.ai/RETRIEVAL_INDEX.md`,
-  `.ai/TOOLS_AUDIT.md`, `.ai/.harness-state.json`, `.ai/archive/**`, and
-  `.ai/plans/**` except `_template.md`. `.ai/CONVENTIONS.md` and
+  `.ai/PROJECT_CONTEXT.md`, `.ai/.harness-state.json`, `.ai/archive/**`,
+  `.ai/plans/**` except `_template.md`, and optional/existing records
+  `.ai/PROJECT_INDEX.md`, `.ai/RETRIEVAL_INDEX.md`, and `.ai/TOOLS_AUDIT.md`.
+  `.ai/CONVENTIONS.md` and
   `.ai/SECURITY_RULES.md` change how agents behave, so they stay reviewed. Applied per path: a
   rename/copy record drops its allowlisted side before category classification,
   still counts once for magnitude, and is skipped entirely only when every side
@@ -347,7 +350,8 @@ If tools conflict, `.ai/` is canonical; ambiguous canon is a `/harness-review` f
 
 If this project participates in a multi-codebase runtime, adopt
 `.ai/extras/multi-repo/` and populate `.ai/RETRIEVAL_INDEX.md` with the sibling map.
-Each tool must read `.ai/RETRIEVAL_INDEX.md` at session start so it knows the sibling
+Once adopted, each tool reads `.ai/RETRIEVAL_INDEX.md` (at session start or on demand)
+so it knows the sibling
 repos and retrieval triggers. Before changing runtime contracts shared across siblings,
 retrieve the smallest relevant context from the affected sibling repos. Never read
 secrets from sibling repos, and never edit a sibling repo unless the task scope
@@ -360,8 +364,9 @@ Tools auto-load `.ai/` via their native mechanisms (`CLAUDE.md`, `opencode.json`
 without the harness loaded, paste this phrase:
 
 ```
-Read `@.ai/AGENT_HANDOFF.md`, `@.ai/PROJECT_CONTEXT.md`, and `@.ai/RETRIEVAL_INDEX.md`
-first. Then run the harness self-test described in `.claude/commands/harness-check.md`. Do
+Read `@.ai/AGENT_HANDOFF.md` and `@.ai/PROJECT_CONTEXT.md` first (plus
+`@.ai/RETRIEVAL_INDEX.md` if present). Then run the harness self-test described in
+`.claude/commands/harness-check.md`. Do
 not edit anything until the self-test passes and I confirm the task scope.
 ```
 

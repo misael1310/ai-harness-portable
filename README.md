@@ -12,13 +12,10 @@ post-edit review gate, and Context7-aware conventions.
 ├── .ai/
 │   ├── AGENT_HANDOFF.md            # Clean scaffold (filled per task)
 │   ├── PROJECT_CONTEXT.md          # TBD scaffold (populated by /harness-onboard)
-│   ├── PROJECT_INDEX.md            # TBD scaffold
-│   ├── RETRIEVAL_INDEX.md          # TBD scaffold (multi-repo opt-in)
 │   ├── SECURITY_RULES.md           # OWASP-aligned baseline + per-project TBD section
 │   ├── CONVENTIONS.md              # Cross-stack core (stack-specific lives in extras/)
 │   ├── HARNESS.md                  # Multi-tool stack, handoff, review gate, onboarding
 │   ├── DECISIONS.md                # Empty header + template
-│   ├── TOOLS_AUDIT.md              # Empty header + template
 │   ├── TASK_LOG.md                 # Empty header + template
 │   ├── canonical-files.json        # Single source of truth for self-test
 │   ├── .harness-state.json         # Rotation counters (reset)
@@ -112,8 +109,8 @@ Both installers:
    - Cursor: paste `.claude/commands/harness-onboard.md` as a plain prompt
 
    Onboarding inspects the host project (manifest, framework, scripts) and
-   populates the `[TBD]` placeholders in `.ai/PROJECT_CONTEXT.md`,
-   `.ai/PROJECT_INDEX.md`, and other canonical files automatically.
+   populates the `[TBD]` placeholders in `.ai/PROJECT_CONTEXT.md` and other
+   canonical files automatically.
 
 3. **Verify** the harness loaded correctly:
 
@@ -126,8 +123,8 @@ This portable kit has been stripped of all GameLoop-specific content:
 
 - No project-specific tasks in `AGENT_HANDOFF.md`, decisions in `DECISIONS.md`,
   task log, tool audits, or plans / artifacts.
-- No GameLoop sibling-repo map in `RETRIEVAL_INDEX.md` (TBD placeholders ready
-  for the new project's siblings).
+- No GameLoop sibling-repo map (multi-repo retrieval is opt-in under
+  `.ai/extras/multi-repo/`).
 - No GameLoop sensitive areas in `SECURITY_RULES.md` (generic OWASP baseline +
   TBD placeholders).
 - No LightningJS / Smart TV section embedded in `CONVENTIONS.md`.

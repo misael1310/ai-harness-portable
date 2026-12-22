@@ -19,8 +19,8 @@ Each subdirectory has its own `README.md` with exact install steps. The general 
    (e.g. `.ai/extras/multi-repo/RETRIEVAL_INDEX.md` → `.ai/RETRIEVAL_INDEX.md`).
 2. Update boot lists if the extra adds always-loaded files: `CLAUDE.md`, `AGENTS.md`,
    `.cursor/rules/harness-bootstrap.mdc`, `opencode.json` `instructions[]`.
-3. Update the `CANONICAL_FILES` array in `.claude/hooks/session-start-status.mjs` if the
-   extra adds files that the SessionStart hook should verify.
+3. Update `canonical_files` in `.ai/canonical-files.json` if the extra adds files that the
+   SessionStart hook should verify.
 4. Update the canonical files list in `.claude/commands/harness-check.md` to match.
 5. Run `/harness-check` to confirm the new file is detected.
 

@@ -22,8 +22,7 @@ post-edit review gate, and Context7-aware conventions.
 │   ├── TASK_LOG.md                 # Empty header + template
 │   ├── canonical-files.json        # Single source of truth for self-test
 │   ├── .harness-state.json         # Rotation counters (reset)
-│   ├── docs/                       # Generic workflow + Windows/WSL2 guides
-│   ├── extras/                     # Opt-in features (multi-repo, conventions, agents, stack-lightning)
+│   ├── extras/                     # Opt-in features (multi-repo, conventions, agents)
 │   ├── plans/                      # Implementation plans (with _template.md)
 │   ├── artifacts/                  # Per-ticket artifacts directory
 │   └── scripts/
@@ -131,9 +130,7 @@ This portable kit has been stripped of all GameLoop-specific content:
   for the new project's siblings).
 - No GameLoop sensitive areas in `SECURITY_RULES.md` (generic OWASP baseline +
   TBD placeholders).
-- No LightningJS / Smart TV section embedded in `CONVENTIONS.md` (lives in
-  `.ai/extras/stack-lightning/` for opt-in copy — convention snippet + SDK
-  reference + Registry deep-dive).
+- No LightningJS / Smart TV section embedded in `CONVENTIONS.md`.
 - No stack-specific Cursor rules (`lightning-components.mdc`,
   `lightning-screens-and-router.mdc`, `project-architecture.mdc`,
   `typescript-standards.mdc`) — generate per-project via `/harness-onboard`.

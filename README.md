@@ -219,5 +219,11 @@ and review the diff afterwards. New default rules in `CONVENTIONS.md` and
 `SECURITY_RULES.md` are not merged for you: compare those two files with the kit.
 To reset a memory file to its template, delete it before updating.
 
+`.ai/RETRIEVAL_INDEX.md`, `.ai/PROJECT_INDEX.md`, and `.ai/TOOLS_AUDIT.md` are no longer
+part of the default install. Updates keep existing copies but do not recreate deleted
+ones. If your project does not use sibling repositories, delete an unused
+`.ai/RETRIEVAL_INDEX.md`: tools treat its presence as multi-repo adoption. To reset it in
+a multi-repo project, copy `.ai/extras/multi-repo/RETRIEVAL_INDEX.md` over it.
+
 For surgical updates of individual files, copy them by hand. The installer
 intentionally has no per-file selector — that would invite drift.

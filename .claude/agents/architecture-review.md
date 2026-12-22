@@ -39,7 +39,7 @@ Output format:
 - [Evaluate the current design's tightness. Suggest abstractions or interfaces if too tightly coupled]
 
 ### Cross-Repo Contract Impact
-- [List affected sibling repos and contracts; cite RETRIEVAL_INDEX.md triggers if present, or write "N/A (single-repo)"]
+- [List affected sibling repos and contracts; cite RETRIEVAL_INDEX.md triggers if present. Write "No shared contracts affected" if none are, or "Unresolved" with the reason if sibling context is needed but unavailable. A missing index does not prove the project is single-repo]
 
 ### Recommended Architectural Changes
 1. [Actionable step 1]

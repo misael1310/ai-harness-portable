@@ -14,10 +14,6 @@ stack.
 | `testing.md` | Any project shipping tests (Vitest, Jest, Pytest, etc.) — generalize the runner block to your runner |
 | `path-scoped-rules-pattern.md` | Reference for authoring `.claude/rules/*.md` files with `paths:` frontmatter (read-only doc, not a snippet to copy) |
 
-For LightningJS / Smart TV projects, see the dedicated `.ai/extras/stack-lightning/`
-bundle, which includes the `smart-tv.md` convention snippet plus deep-dive SDK
-references.
-
 ## How to install a snippet
 
 1. Open the snippet you want.

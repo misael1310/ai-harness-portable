@@ -3,7 +3,7 @@
 Document conventions that an AI agent must preserve. The default scaffold ships only
 cross-stack core sections (General, Clean Code, Architecture, Logging, Plans Convention,
 Codebase Exploration, Harness Operations). Stack-specific sections (TypeScript, React,
-Smart TV, testing) live as opt-in snippets in `.ai/extras/conventions/` — copy them into
+testing) live as opt-in snippets in `.ai/extras/conventions/` — copy them into
 this file if they apply to your project.
 
 ## General

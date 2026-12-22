@@ -9,7 +9,6 @@ tech-agnostic, no pre-built agents). Add only what your project needs.
 |---|---|---|
 | `multi-repo/` | Sibling-repo retrieval pattern: `.ai/RETRIEVAL_INDEX.md`, `multi-repo-context` Claude agent, settings.json `Read(...)` allow patches | Your project participates in a multi-codebase runtime system (TV + mobile + launcher + service repos that interact at runtime) |
 | `conventions/` | Stack-specific engineering rule snippets to copy into `.ai/CONVENTIONS.md` (TypeScript, React, testing) and the path-scoped-rules pattern doc | You want stack-aware AI guidance beyond the cross-stack core in the default `CONVENTIONS.md` |
-| `stack-lightning/` | LightningJS / Smart TV bundle: `smart-tv.md` convention snippet, `lightning-sdk-patterns.md` SDK reference, `lightningJs/registry.md` deep-dive | Your project targets LightningJS / Tizen / WebOS / Vizio / older Chromium TV engines |
 | `agents/` | Pre-built agent prompts (architecture review, OWASP, refactor, security review, test creation/runner, etc.) | You want a starting library of agent definitions to wire into Claude `.claude/agents/`, OpenCode `agent:`, or Cursor rules |
 
 ## How to adopt an extra

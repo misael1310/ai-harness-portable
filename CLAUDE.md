@@ -8,8 +8,9 @@ the hub. Durable project knowledge lives in `.ai/`, not here.
 ```
 @.ai/AGENT_HANDOFF.md
 @.ai/PROJECT_CONTEXT.md
-@.ai/RETRIEVAL_INDEX.md
 ```
+
+Also read `@.ai/RETRIEVAL_INDEX.md` at session start if present (multi-repo extra).
 
 ## Lazy-load on demand — read only when the task touches that area
 
@@ -19,8 +20,8 @@ the hub. Durable project knowledge lives in `.ai/`, not here.
 | Auth, tokens, secrets, CORS, CSP, analytics | `@.ai/SECURITY_RULES.md` |
 | Handoff, self-test, maintenance, adding rules | `@.ai/HARNESS.md` |
 | Architectural decisions | `@.ai/DECISIONS.md` |
-| Exploring the codebase | `@.ai/PROJECT_INDEX.md` |
-| Onboarding, drift review, or handoff rotation | `@.ai/TOOLS_AUDIT.md`, `@.ai/TASK_LOG.md` |
+| Exploring the codebase | `@.ai/PROJECT_CONTEXT.md` (and `@.ai/PROJECT_INDEX.md` if present) |
+| Onboarding, drift review, or handoff rotation | `@.ai/TASK_LOG.md` (and `@.ai/TOOLS_AUDIT.md` if present) |
 
 ## Commands reference
 
@@ -76,5 +77,6 @@ Code `Stop` hook in `.claude/settings.json` enforces the high-risk routes at tur
 
 ## Lazy loading rule
 
-**Do NOT preemptively load all referenced files at session start.** Read the three
+**Do NOT preemptively load all referenced files at session start.** Read the
 session-start files above, then load others only when the task requires them.
+Files marked "if present" are optional; their absence is normal and not an error or warning.

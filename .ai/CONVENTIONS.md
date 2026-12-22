@@ -21,8 +21,9 @@ this file if they apply to your project.
   implementation details, use a reasonable documented assumption and keep working; ask
   the human only when ambiguity materially affects requirements, architecture, security,
   or requires mandatory authorization.
-- For multi-repository runtime behavior, read `.ai/RETRIEVAL_INDEX.md` and retrieve the
-  smallest relevant context from sibling repositories before editing.
+- If `.ai/RETRIEVAL_INDEX.md` is present (multi-repo extra adopted), read it and
+  retrieve the smallest relevant context from sibling repositories before editing
+  multi-repository runtime behavior.
 
 ## Clean Code & Engineering Standards
 

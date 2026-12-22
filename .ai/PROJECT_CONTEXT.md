@@ -37,6 +37,9 @@ Code**, **OpenCode**, and **Cursor**. All three share `.ai/` as canonical operat
 memory. Each tool has a thin entry point (`CLAUDE.md`, `AGENTS.md` + `opencode.json`,
 `.cursor/rules/*.mdc`) that delegates to `.ai/`. Add durable rules to `.ai/`, never to
 a single tool's entry point. See `.ai/HARNESS.md` "Multi-Tool Agent Stack".
+Plans live in `.ai/plans/` (archived via `.ai/scripts/archive-plan.mjs`), rotated
+handoffs in `.ai/archive/` (via `.ai/scripts/rotate-handoff.mjs`), and opt-in features
+in `.ai/extras/`.
 
 ## Runtime Repository Context
 
@@ -47,7 +50,14 @@ a single tool's entry point. See `.ai/HARNESS.md` "Multi-Tool Agent Stack".
 
 | Path | Responsibility | Notes |
 |---|---|---|
-| [TBD] | [TBD] | [TBD] |
+| [TBD: README, manifest, build/typecheck config, main source dirs] | [TBD] | [TBD] |
+
+### Entry Points
+
+- App entry / root: [TBD]
+- Router / API layer: [TBD]
+- State / store: [TBD]
+- Tests: [TBD]
 
 ## Build, Test, And Verification Commands
 
@@ -77,4 +87,5 @@ node --test .claude/hooks/*.test.mjs
 
 ## Known Risks
 
-- [TBD: project-specific risk surfaces — auth, payment, analytics, deploy, etc.]
+- [TBD: project-specific risk surfaces — auth, tokens, payment, analytics, deploy,
+  third-party integrations, etc.]

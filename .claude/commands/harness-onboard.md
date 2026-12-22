@@ -40,16 +40,15 @@ two phases:
    - **Purpose**: from README or manifest description.
    - **Stack** table: language, runtime, frameworks, UI framework, state management, testing, package manager, build tool, target devices/browsers.
    - **Common Project Types**: check the boxes that apply, delete the rest.
-   - **Architecture Map** table: populate with actual detected entry points, src directory, components, utils, config, types.
+   - **Architecture Map** table and **Entry Points**: populate with actual detected entry points (app entry/root, router/API layer, state/store, tests), src directory, components, utils, config, types.
    - **Build, Test, And Verification Commands**: from detected scripts/build tools.
-   - **Current Constraints** & **Known Risks**: keep generic ones, add detected project-specific ones, remove `[TBD]` markers.
+   - **Current Constraints** & **Known Risks**: keep generic ones, add detected project-specific ones (auth, tokens, payment, analytics, CI/CD, deploy — confirm with Glob whether these directories exist), remove `[TBD]` markers.
 
-4. **Automatically fill `.ai/PROJECT_INDEX.md`**. You MUST write to the file directly and remove ALL `[TBD]` placeholders:
-   - **Important files**: actual manifest, build config, README, entry file(s), source tree.
-   - **Entry points**: app entry, router, state/store, API layer, tests.
-   - **Risky areas**: auth, tokens, analytics, CI/CD — confirm with Glob whether these directories exist.
+   If a legacy `.ai/PROJECT_INDEX.md` already exists in the repo, keep it accurate or
+   migrate its unique entries into `.ai/PROJECT_CONTEXT.md` rather than leaving stale
+   `[TBD]` placeholders.
 
-5. **Clean up tool entry points**. Remove any `[TBD]` placeholders in `CLAUDE.md`, `AGENTS.md`, and `.cursor/rules/harness-bootstrap.mdc`, replacing them with inferred values or deleting them if irrelevant.
+4. **Clean up tool entry points**. Remove any `[TBD]` placeholders in `CLAUDE.md`, `AGENTS.md`, and `.cursor/rules/harness-bootstrap.mdc`, replacing them with inferred values or deleting them if irrelevant.
 
 Report a summary of the automated changes you made. Do NOT ask for permission to write these canonical files; apply them automatically.
 
@@ -66,10 +65,11 @@ Report a summary of the automated changes you made. Do NOT ask for permission to
    - `.ai/CONVENTIONS.md`
    - `.ai/HARNESS.md`
    - `.ai/DECISIONS.md`
-   - `.ai/PROJECT_INDEX.md`
-   - `.ai/TOOLS_AUDIT.md`
    - `.ai/TASK_LOG.md`
    - `.ai/scripts/rotate-handoff.mjs`
+
+   Also read `.ai/RETRIEVAL_INDEX.md`, `.ai/TOOLS_AUDIT.md`, and `.ai/PROJECT_INDEX.md`
+   if present (optional; absence is not a gap).
 
 2. **Read your tool's entry point and config:**
    - Claude Code: `CLAUDE.md`, `.claude/settings.json`, `.claude/hooks/*`,
@@ -115,9 +115,48 @@ Report a summary of the automated changes you made. Do NOT ask for permission to
 
    Severity: `low` / `medium` / `high`. Type: `gap` / `drift` / `bloat` / `security`.
 
-5. **Append your findings to `.ai/TOOLS_AUDIT.md`** under the section for your tool, but
-   **only after the human approves the audit content.** Each remediation is applied only
-   after explicit approval, one at a time.
+5. **Record approved findings in `.ai/TOOLS_AUDIT.md`**, **only after the human approves
+   the audit content** and only when there is something to record. If
+   `.ai/TOOLS_AUDIT.md` does not exist yet, create it with this header:
+
+   ```markdown
+   # Tools Audit Log
+
+   Versioned record of one-time onboarding audits and periodic harness reviews per tool.
+   Append, never delete. Older entries are historical context.
+
+   ## Audit history
+
+   (Append new audits below this line. Most recent first.)
+   ```
+
+   Insert the new entry directly under `## Audit history` (most recent first) using this
+   format:
+
+   ```markdown
+   ## YYYY-MM-DD — <tool name>
+
+   **Operator:** <name> · **Trigger:** onboarding | scheduled | drift detected
+
+   ### Findings
+
+   | # | Severity | Type | File(s) | Finding | Proposed remediation | Status |
+   |---|---|---|---|---|---|---|
+
+   ### Remediations applied
+
+   - <bullet list of edits the human approved and the agent applied, with file paths>
+
+   ### Remediations deferred
+
+   - <bullet list of suggestions the human declined or postponed, with reason>
+
+   ### Notes
+
+   <free-form observations: tool-native features adopted, drift root cause, follow-up items>
+   ```
+
+   Each remediation is applied only after explicit approval, one at a time.
 
 6. After applying all approved remediations, update `.ai/.harness-state.json`:
 

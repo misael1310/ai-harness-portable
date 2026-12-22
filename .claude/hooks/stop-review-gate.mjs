@@ -469,7 +469,8 @@ export function buildChangeRecords(statusChanges, numstatRecords) {
 }
 
 // Files that record or describe the project. CONVENTIONS.md and SECURITY_RULES.md
-// stay reviewed because they change how agents behave.
+// stay reviewed because they change how agents behave. PROJECT_INDEX.md,
+// RETRIEVAL_INDEX.md, and TOOLS_AUDIT.md stay allowlisted for optional/existing projects.
 const PROJECT_RECORDS = new Set([
   ".ai/.harness-state.json",
   ".ai/AGENT_HANDOFF.md",

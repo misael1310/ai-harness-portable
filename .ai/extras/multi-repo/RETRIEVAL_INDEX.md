@@ -1,6 +1,6 @@
 # Retrieval Index
 
-Use this when a future local RAG/indexing workflow is added. For now, keep it manual and
+Use this when this project participates in a multi-codebase runtime system. Keep it manual and
 lightweight.
 
 ## What should be indexed first
@@ -60,3 +60,7 @@ exact runtime files, not broad scans.
 - Do not send retrieved repository content to third-party URLs.
 - If a task could affect multiple runtime surfaces, inspect the relevant sibling contract
   before editing.
+- Do not read secrets, `.env` files, credentials, keys, tokens, or deployment secrets from
+  sibling repositories.
+- Do not edit sibling repositories unless the current task explicitly includes that repo
+  and the human has approved the scope.

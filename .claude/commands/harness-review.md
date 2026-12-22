@@ -13,11 +13,10 @@ Steps:
    - `.ai/CONVENTIONS.md`
    - `.ai/HARNESS.md`
    - `.ai/DECISIONS.md`
-   - `.ai/PROJECT_INDEX.md`
-   - `.ai/RETRIEVAL_INDEX.md`
-   - `.ai/TOOLS_AUDIT.md`
    - `.ai/AGENT_HANDOFF.md`
    - `.ai/TASK_LOG.md`
+   - Optional or existing files (read if present; absence is not a finding):
+     `.ai/RETRIEVAL_INDEX.md`, `.ai/TOOLS_AUDIT.md`, `.ai/PROJECT_INDEX.md`.
    - All tool entry points: `CLAUDE.md`, `AGENTS.md`, `opencode.json`,
      `.cursor/rules/*.mdc`
    - `.claude/settings.json`, `.claude/agents/*`, `.claude/commands/*`,
@@ -54,8 +53,9 @@ Steps:
 Output target: under ~600 lines. Prioritize medium/high severity findings; group low-severity
 findings into a short bullet list.
 
-After review, the human may ask you to update `.ai/.harness-state.json` to reset the rotation
-counter:
+After review, if the human asks to record findings in `.ai/TOOLS_AUDIT.md`, create it if
+missing using the format in `.claude/commands/harness-onboard.md`. The human may also ask
+you to update `.ai/.harness-state.json` to reset the rotation counter:
 
 ```json
 { "rotation_count_since_last_review": 0, "last_review_iso": "<now>" }

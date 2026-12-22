@@ -18,7 +18,7 @@ Do not edit files. Do not read secret files such as `.env`, keys, credentials, o
 
 - Current task from `.ai/AGENT_HANDOFF.md`.
 - Stable context from `.ai/PROJECT_CONTEXT.md` (focus on the Architecture Map).
-- Sibling-repo context from `.ai/RETRIEVAL_INDEX.md` when the change touches runtime contracts shared across the sibling repositories defined there.
+- Sibling-repo context from `.ai/RETRIEVAL_INDEX.md` when present (multi-repo extra adopted) and the change touches runtime contracts shared across the sibling repositories defined there.
 
 ## Strict Workflow
 

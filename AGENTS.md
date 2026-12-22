@@ -16,8 +16,9 @@ Keep this hub concise and under 80 lines.
 ```
 @.ai/AGENT_HANDOFF.md
 @.ai/PROJECT_CONTEXT.md
-@.ai/RETRIEVAL_INDEX.md
 ```
+
+Also read `@.ai/RETRIEVAL_INDEX.md` at session start if present (multi-repo extra).
 
 ## Lazy-load on demand — read only when the task touches that area
 
@@ -27,8 +28,8 @@ Keep this hub concise and under 80 lines.
 | Auth, tokens, secrets, CORS, CSP, analytics | `@.ai/SECURITY_RULES.md` |
 | Handoff, self-test, maintenance, adding rules | `@.ai/HARNESS.md` |
 | Architectural decisions | `@.ai/DECISIONS.md` |
-| Exploring the codebase | `@.ai/PROJECT_INDEX.md` |
-| Onboarding, drift review, or handoff rotation | `@.ai/TOOLS_AUDIT.md`, `@.ai/TASK_LOG.md` |
+| Exploring the codebase | `@.ai/PROJECT_CONTEXT.md` (and `@.ai/PROJECT_INDEX.md` if present) |
+| Onboarding, drift review, or handoff rotation | `@.ai/TASK_LOG.md` (and `@.ai/TOOLS_AUDIT.md` if present) |
 
 ## Commands reference
 
@@ -44,8 +45,9 @@ Keep this hub concise and under 80 lines.
 
 ## Lazy loading & file checks
 
-Do NOT preemptively load all referenced files at session start. Read the three
+Do NOT preemptively load all referenced files at session start. Read the
 session-start files above, then load others only when the task requires them.
+Files marked "if present" are optional; their absence is normal and not an error or warning.
 For file-existence checks, prefer direct exact-path reads over search/glob alone.
 
 ## Post-Edit Review Gate

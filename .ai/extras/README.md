@@ -15,14 +15,17 @@ tech-agnostic, no pre-built agents). Add only what your project needs.
 
 Each subdirectory has its own `README.md` with exact install steps. The general pattern:
 
-1. Copy or symlink the relevant files from `.ai/extras/<name>/` into the main scaffold tree
-   (e.g. `.ai/extras/multi-repo/RETRIEVAL_INDEX.md` → `.ai/RETRIEVAL_INDEX.md`).
-2. Update boot lists if the extra adds always-loaded files: `CLAUDE.md`, `AGENTS.md`,
-   `.cursor/rules/harness-bootstrap.mdc`, `opencode.json` `instructions[]`.
-3. Update the `CANONICAL_FILES` array in `.claude/hooks/session-start-status.mjs` if the
-   extra adds files that the SessionStart hook should verify.
-4. Update the canonical files list in `.claude/commands/harness-check.md` to match.
-5. Run `/harness-check` to confirm the new file is detected.
+1. Copy the relevant files from `.ai/extras/<name>/` into the project scaffold
+   (for example, `.ai/extras/multi-repo/RETRIEVAL_INDEX.md` → `.ai/RETRIEVAL_INDEX.md`,
+   or copy snippets from `conventions/` into `.ai/CONVENTIONS.md`).
+2. Follow any tool-specific wiring in that extra's `README.md` (for example,
+   `Read(...)` paths in `.claude/settings.json` for `multi-repo/`, or wiring agent
+   definitions from `agents/`). Note that `--force` / `-Force` updates replace
+   kit-managed files such as `.claude/settings.json`, `CLAUDE.md`, `AGENTS.md`,
+   `opencode.json`, and `.ai/canonical-files.json`, while preserving project memory
+   (top-level `.ai/*.md` except `HARNESS.md`) and extra files not shipped in the kit.
+3. Run `/harness-check` to confirm the harness and any adopted optional files are
+   detected cleanly.
 
 ## Why opt-in
 

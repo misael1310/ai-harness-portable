@@ -19,8 +19,7 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const AI_DIR = path.join(REPO_ROOT, ".ai");
 const CANONICAL_MANIFEST = path.join(AI_DIR, "canonical-files.json");
 
-// If `.ai/extras/multi-repo/` is adopted, add "RETRIEVAL_INDEX.md" to the manifest.
-let CANONICAL_FILES = null;
+// Optional multi-repo map (.ai/RETRIEVAL_INDEX.md) is reported when present without editing canonical-files.json.
 
 async function _loadCanonicalFiles() {
   try {
@@ -36,8 +35,6 @@ async function _loadCanonicalFiles() {
       "CONVENTIONS.md",
       "HARNESS.md",
       "DECISIONS.md",
-      "PROJECT_INDEX.md",
-      "TOOLS_AUDIT.md",
       "TASK_LOG.md",
       "scripts/rotate-handoff.mjs",
       "scripts/archive-plan.mjs",
@@ -89,6 +86,9 @@ async function main() {
   }
   lines.push(`  Canonical files: ${canonicalFiles.length - missing.length}/${canonicalFiles.length} present`);
   if (missing.length) lines.push(`  Missing: ${missing.join(", ")}`);
+  if (await _exists(path.join(AI_DIR, "RETRIEVAL_INDEX.md"))) {
+    lines.push(`  Optional files present: .ai/RETRIEVAL_INDEX.md`);
+  }
 
   const task = await _currentTaskTitle();
   lines.push(`  Current task: ${task}`);

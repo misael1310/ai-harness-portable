@@ -104,6 +104,8 @@ files=()
 for entry in "${ENTRIES[@]}"; do
   src="$SOURCE_DIR/$entry"
   if [[ -d "$src" ]]; then
+    # set -e cannot see find failing inside <( ), so let it fail here first.
+    find "$src" -type f >/dev/null
     while IFS= read -r -d '' f; do
       files+=("$entry/${f#"$src"/}")
     done < <(find "$src" -type f -print0)
@@ -115,7 +117,12 @@ done
 to_copy=()
 collisions=()
 kept=()
+blocked=()
 for rel in "${files[@]}"; do
+  if [[ -d "$TARGET_DIR/$rel" ]]; then
+    blocked+=("$rel")
+    continue
+  fi
   if [[ -e "$TARGET_DIR/$rel" || -L "$TARGET_DIR/$rel" ]]; then
     if is_project_memory "$rel"; then
       kept+=("$rel")
@@ -126,6 +133,11 @@ for rel in "${files[@]}"; do
   to_copy+=("$rel")
 done
 
+if [[ ${#blocked[@]} -gt 0 ]]; then
+  err "Found a directory where a file belongs (${#blocked[@]}). Nothing was written; move or remove it and run again:"
+  printf '  - %s\n' "${blocked[@]}"
+  exit 1
+fi
 if [[ ${#kept[@]} -gt 0 ]]; then
   log "Project memory found (${#kept[@]} file(s), never overwritten):"
   printf '  - %s\n' "${kept[@]}"
@@ -152,13 +164,30 @@ if [[ $DRY_RUN -eq 1 ]]; then
 fi
 
 # Phase 2 — copy.
+installed=0
 for rel in "${to_copy[@]}"; do
   dst="$TARGET_DIR/$rel"
   [[ -d "${dst%/*}" ]] || mkdir -p "${dst%/*}"
-  cp -a "$SOURCE_DIR/$rel" "$dst"
+  if is_project_memory "$rel"; then
+    # noclobber creates the file exclusively, so memory written since planning survives.
+    status=0
+    (set -C; { exec 3>"$dst"; } 2>/dev/null || exit 1; cat "$SOURCE_DIR/$rel" >&3 || exit 2) || status=$?
+    if [[ $status -eq 1 && -f "$dst" ]]; then
+      log "Kept $rel, created while the installer was running."
+      kept+=("$rel")
+      continue
+    fi
+    if [[ $status -ne 0 ]]; then
+      err "Could not write $rel"
+      exit 1
+    fi
+  else
+    cp -a "$SOURCE_DIR/$rel" "$dst"
+  fi
+  installed=$((installed + 1))
 done
 
-log "Installed ${#to_copy[@]} file(s)."
+log "Installed $installed file(s)."
 if [[ ${#kept[@]} -gt 0 ]]; then
   log "Kept ${#kept[@]} project memory file(s). Compare .ai/CONVENTIONS.md and .ai/SECURITY_RULES.md with the kit to pick up new default rules."
 fi

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs every installer available on this machine against temporary projects.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,6 +44,9 @@ const installers = [
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "harness install [test] "));
 let ran = 0;
+const failures = [];
+const countFiles = (dir) =>
+  fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).length;
 try {
   for (const { exe, args } of installers) {
     const dest = path.join(tmp, exe).replaceAll("\\", "/");
@@ -81,10 +84,89 @@ try {
     for (const rel of [...KIT, ".ai/TASK_LOG.md"]) {
       assert.notEqual(read(rel), EDIT, `${exe}: updates or restores ${rel}`);
     }
+
+    // Each check gets its own empty directory and reports its failure independently.
+    const failedBefore = failures.length;
+    const check = async (name, body) => {
+      const dir = path.join(tmp, `${exe}-${name}`).replaceAll("\\", "/");
+      fs.mkdirSync(dir);
+      try {
+        await body(dir);
+      } catch (err) {
+        failures.push(`${exe} ${name}: ${err.message}`);
+      }
+    };
+    const install = (dir, flags = [], options = {}) =>
+      spawnSync(exe, args(dir, flags), { cwd: ROOT, encoding: "utf8", ...options });
+
+    await check("memory-created-during-confirmation", async (dir) => {
+      assert.equal(install(dir).status, 0);
+      const total = countFiles(dir);
+      fs.rmSync(`${dir}/.ai/TASK_LOG.md`);
+      fs.writeFileSync(`${dir}/.ai/AGENT_HANDOFF.md`, "finished task 4711\n");
+      const child = spawn(exe, args(dir, ["force"]), { cwd: ROOT });
+      let out = "";
+      const closed = new Promise((resolve) => child.on("close", resolve));
+      // opencode.json is the last collision listed; after it the installer waits for input.
+      const listed = new Promise((resolve) =>
+        child.stdout.on("data", (data) => {
+          out += data;
+          if (out.includes("- opencode.json")) resolve();
+        }),
+      );
+      await Promise.race([listed, closed]);
+      const rotate = spawnSync("node", [`${dir}/.ai/scripts/rotate-handoff.mjs`]);
+      child.stdin.end("overwrite\n");
+      assert.equal(await closed, 0, "update exit code");
+      assert.equal(rotate.status, 0, "handoff rotation");
+      assert.match(fs.readFileSync(`${dir}/.ai/TASK_LOG.md`, "utf8"), /finished task 4711/);
+      assert.match(out, new RegExp(`Installed ${total - MEMORY.length} file`));
+      assert.match(out, new RegExp(`Kept ${MEMORY.length} project memory`));
+    });
+
+    await check("directory-at-a-file-path", async (dir) => {
+      assert.equal(install(dir).status, 0);
+      const blocked = [".ai/TASK_LOG.md", ".claude/settings.json", "opencode.json"];
+      for (const rel of blocked) {
+        fs.rmSync(`${dir}/${rel}`);
+        fs.mkdirSync(`${dir}/${rel}`);
+      }
+      fs.rmSync(`${dir}/.ai/HARNESS.md`);
+      const result = install(dir, ["force", "yes"]);
+      assert.equal(result.status, 1, "update exit code");
+      assert.doesNotMatch(result.stdout, /Installed/);
+      assert.ok(!fs.existsSync(`${dir}/.ai/HARNESS.md`), "copies nothing");
+      for (const rel of blocked) {
+        assert.ok(result.stdout.includes(`- ${rel}`), `reports ${rel}`);
+        assert.deepEqual(fs.readdirSync(`${dir}/${rel}`), [], `writes nothing into ${rel}`);
+      }
+    });
+
+    if (exe === "bash") {
+      // An exported function makes find fail, as an unreadable kit folder would.
+      await check("listing-failure", async (dir) => {
+        const env = { ...process.env, "BASH_FUNC_find%%": '() { command find "$@"; return 1; }' };
+        assert.notEqual(install(dir, [], { env }).status, 0, "install exit code");
+        assert.deepEqual(fs.readdirSync(dir), []);
+      });
+    } else {
+      // A PowerShell drive resolves to a provider path that .NET file APIs cannot use.
+      await check("powershell-drive-destination", async (dir) => {
+        const result = spawnSync(exe, [
+          "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+          `New-PSDrive -Name harnesstest -PSProvider FileSystem -Root '${dir}' | Out-Null; ` +
+            "& ./install.ps1 -Destination harnesstest:\\; exit $LASTEXITCODE",
+        ], { cwd: ROOT, encoding: "utf8" });
+        assert.ok(fs.existsSync(`${dir}/CLAUDE.md`), "installs through the drive");
+        assert.equal(result.status, 0, "install exit code");
+      });
+    }
+
     ran += 1;
-    console.log(`ok: ${exe}`);
+    console.log(`${failures.length === failedBefore ? "ok" : "FAILED"}: ${exe}`);
   }
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 assert.ok(ran > 0, "no installer could run on this machine");
+assert.equal(failures.length, 0, failures.join("\n"));

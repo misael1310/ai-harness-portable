@@ -40,10 +40,11 @@ function Write-Warn  ($msg) { Write-Host "[harness-install] $msg" -ForegroundCol
 function Write-Err   ($msg) { Write-Host "[harness-install] $msg" -ForegroundColor Red }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$source = (Resolve-Path -LiteralPath $scriptDir).Path
+# ProviderPath is a plain file system path; Path keeps UNC and PSDrive prefixes that .NET rejects.
+$source = (Resolve-Path -LiteralPath $scriptDir).ProviderPath
 
 try {
-  $target = (Resolve-Path -LiteralPath $Destination -ErrorAction Stop).Path
+  $target = (Resolve-Path -LiteralPath $Destination -ErrorAction Stop).ProviderPath
 } catch {
   Write-Err "Destination does not exist: $Destination"
   exit 2
@@ -88,6 +89,7 @@ function Test-ProjectMemory ($rel) {
 $toCopy = New-Object System.Collections.Generic.List[string]
 $collisions = New-Object System.Collections.Generic.List[string]
 $kept = New-Object System.Collections.Generic.List[string]
+$blocked = New-Object System.Collections.Generic.List[string]
 foreach ($entry in $entries) {
   $sourcePath = Join-Path -Path $source -ChildPath $entry
   if (-not (Test-Path -LiteralPath $sourcePath)) { continue }
@@ -95,7 +97,9 @@ foreach ($entry in $entries) {
   # -Force includes dotfiles, which PowerShell treats as hidden outside Windows.
   Get-ChildItem -LiteralPath $sourcePath -Recurse -File -Force | ForEach-Object {
     $rel = $_.FullName.Substring($source.Length).TrimStart('\','/').Replace('\','/')
-    if (Test-Path -LiteralPath (Join-Path -Path $target -ChildPath $rel)) {
+    $destFile = Join-Path -Path $target -ChildPath $rel
+    if (Test-Path -LiteralPath $destFile -PathType Container) { $blocked.Add($rel); return }
+    if (Test-Path -LiteralPath $destFile) {
       if (Test-ProjectMemory $rel) { $kept.Add($rel); return }
       $collisions.Add($rel)
     }
@@ -103,6 +107,11 @@ foreach ($entry in $entries) {
   }
 }
 
+if ($blocked.Count -gt 0) {
+  Write-Err "Found a directory where a file belongs ($($blocked.Count)). Nothing was written; move or remove it and run again:"
+  foreach ($b in $blocked) { Write-Host "  - $b" }
+  exit 1
+}
 if ($kept.Count -gt 0) {
   Write-Info "Project memory found ($($kept.Count) file(s), never overwritten):"
   foreach ($k in $kept) { Write-Host "  - $k" }
@@ -129,13 +138,27 @@ if ($DryRun) {
 }
 
 # Phase 2 — copy.
+$installed = 0
 foreach ($rel in $toCopy) {
+  $sourceFile = Join-Path -Path $source -ChildPath $rel
   $destFile = Join-Path -Path $target -ChildPath $rel
   [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($destFile))
-  Copy-Item -LiteralPath (Join-Path -Path $source -ChildPath $rel) -Destination $destFile -Force
+  if (Test-ProjectMemory $rel) {
+    # overwrite=$false creates the file exclusively, so memory written since planning survives.
+    try { [System.IO.File]::Copy($sourceFile, $destFile, $false) }
+    catch [System.IO.IOException] {
+      if (-not (Test-Path -LiteralPath $destFile -PathType Leaf)) { throw }
+      Write-Info "Kept $rel, created while the installer was running."
+      $kept.Add($rel)
+      continue
+    }
+  } else {
+    Copy-Item -LiteralPath $sourceFile -Destination $destFile -Force
+  }
+  $installed++
 }
 
-Write-Info "Installed $($toCopy.Count) file(s)."
+Write-Info "Installed $installed file(s)."
 if ($kept.Count -gt 0) {
   Write-Info "Kept $($kept.Count) project memory file(s). Compare .ai/CONVENTIONS.md and .ai/SECURITY_RULES.md with the kit to pick up new default rules."
 }

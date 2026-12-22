@@ -88,6 +88,8 @@ Both installers:
   unless `--force` / `-Force` is supplied.
 - Never overwrite existing project memory, even with `--force` / `-Force`: every
   top-level `.ai/*.md` file except `HARNESS.md`, plus `.ai/.harness-state.json`.
+  This includes memory files created while the installer waits for confirmation.
+- Stop before writing anything if a directory sits where a kit file belongs.
 - Print every colliding path before asking for confirmation.
 - Refuse if source and destination resolve to the same path.
 - Never modify the destination project's `.gitignore` (see "Suggested gitignore"

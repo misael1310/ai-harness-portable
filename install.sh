@@ -5,7 +5,8 @@
 # collision and exit non-zero.
 #
 # Flags:
-#   --force         overwrite existing files at the destination
+#   --force         overwrite existing harness files at the destination; project
+#                   memory (top-level .ai/*.md except HARNESS.md) is always kept
 #   --yes           skip the typed confirmation prompt that --force triggers
 #   --dry-run       report what would be copied / overwritten without writing
 #   --destination D target project root (default: current directory)
@@ -45,7 +46,7 @@ while [[ $# -gt 0 ]]; do
     --destination)  DESTINATION="${2:?--destination needs a value}"; shift 2 ;;
     --destination=*) DESTINATION="${1#*=}"; shift ;;
     -h|--help)
-      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -76,7 +77,7 @@ fi
 log "Source:      $SOURCE_DIR"
 log "Destination: $TARGET_DIR"
 [[ $DRY_RUN -eq 1 ]] && log "Mode: DRY RUN (no files will be written)"
-[[ $FORCE   -eq 1 ]] && warn "Mode: --force (existing files will be overwritten)"
+[[ $FORCE   -eq 1 ]] && warn "Mode: --force (existing harness files will be overwritten; project memory is kept)"
 
 ENTRIES=(
   ".ai"
@@ -88,40 +89,73 @@ ENTRIES=(
   "opencode.json"
 )
 
-# Phase 1 — collision detection.
-collisions=()
+# Project memory: every top-level .ai/*.md except HARNESS.md, which belongs to the
+# kit, plus the review counters. An existing copy is never overwritten.
+is_project_memory() {
+  case "$1" in
+    .ai/HARNESS.md | .ai/*/*) return 1 ;;
+    .ai/*.md | .ai/.harness-state.json) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Phase 1 — list the files to install and detect collisions.
+files=()
 for entry in "${ENTRIES[@]}"; do
   src="$SOURCE_DIR/$entry"
-  dst="$TARGET_DIR/$entry"
-  [[ ! -e "$src" ]] && continue
-
   if [[ -d "$src" ]]; then
+    # set -e cannot see find failing inside <( ), so the marker is sent only on success.
+    listed=0
     while IFS= read -r -d '' f; do
-      rel="${f#"$src"/}"
-      if [[ -e "$dst/$rel" ]]; then
-        collisions+=("$entry/$rel")
-      fi
-    done < <(find "$src" -type f -print0)
-  else
-    if [[ -e "$dst" ]]; then
-      collisions+=("$entry")
-    fi
+      if [[ "$f" == listed ]]; then listed=1; else files+=("$entry/${f#"$src"/}"); fi
+    done < <(find "$src" -type f -print0 && printf 'listed\0')
+    [[ $listed -eq 1 ]] || { err "Could not list $src"; exit 1; }
+  elif [[ -e "$src" ]]; then
+    files+=("$entry")
   fi
 done
 
+to_copy=()
+collisions=()
+kept=()
+blocked=()
+for rel in "${files[@]}"; do
+  if [[ -d "$TARGET_DIR/$rel" ]]; then
+    blocked+=("$rel")
+    continue
+  fi
+  if [[ -e "$TARGET_DIR/$rel" || -L "$TARGET_DIR/$rel" ]]; then
+    if is_project_memory "$rel"; then
+      kept+=("$rel")
+      continue
+    fi
+    collisions+=("$rel")
+  fi
+  to_copy+=("$rel")
+done
+
+if [[ ${#blocked[@]} -gt 0 ]]; then
+  err "Found a directory where a file belongs (${#blocked[@]}). Nothing was written; move or remove it and run again:"
+  printf '  - %s\n' "${blocked[@]}"
+  exit 1
+fi
+if [[ ${#kept[@]} -gt 0 ]]; then
+  log "Project memory found (${#kept[@]} file(s), never overwritten):"
+  printf '  - %s\n' "${kept[@]}"
+fi
 if [[ ${#collisions[@]} -gt 0 ]]; then
   warn "Collisions detected (${#collisions[@]} file(s) already exist at destination):"
-  for c in "${collisions[@]}"; do printf '  - %s\n' "$c"; done
-  if [[ $FORCE -ne 1 ]]; then
-    err "Refusing to overwrite. Re-run with --force to overwrite, or move/remove the colliding files."
+  printf '  - %s\n' "${collisions[@]}"
+fi
+if [[ $((${#collisions[@]} + ${#kept[@]})) -gt 0 && $FORCE -ne 1 ]]; then
+  err "Refusing to install over an existing harness. Re-run with --force to update it (project memory is kept), or move/remove the files above."
+  exit 1
+fi
+if [[ ${#collisions[@]} -gt 0 && $YES -ne 1 ]]; then
+  read -r -p "Type 'overwrite' to confirm overwriting the ${#collisions[@]} colliding file(s) above: " reply
+  if [[ "$reply" != "overwrite" ]]; then
+    err "Aborted by user."
     exit 1
-  fi
-  if [[ $YES -ne 1 ]]; then
-    read -r -p "Type 'overwrite' to confirm overwriting the ${#collisions[@]} file(s) above: " reply
-    if [[ "$reply" != "overwrite" ]]; then
-      err "Aborted by user."
-      exit 1
-    fi
   fi
 fi
 
@@ -131,25 +165,35 @@ if [[ $DRY_RUN -eq 1 ]]; then
 fi
 
 # Phase 2 — copy.
-copied=0
-for entry in "${ENTRIES[@]}"; do
-  src="$SOURCE_DIR/$entry"
-  dst="$TARGET_DIR/$entry"
-  [[ ! -e "$src" ]] && continue
-
-  if [[ -d "$src" ]]; then
-    mkdir -p "$dst"
-    # -a preserves attrs; trailing /. copies contents into dst.
-    cp -a "$src/." "$dst/"
-    n=$(find "$src" -type f | wc -l)
-    copied=$((copied + n))
+installed=0
+for rel in "${to_copy[@]}"; do
+  dst="$TARGET_DIR/$rel"
+  [[ -d "${dst%/*}" ]] || mkdir -p "${dst%/*}"
+  if is_project_memory "$rel"; then
+    # noclobber creates the file exclusively, so memory written since planning survives.
+    status=0
+    (set -C; { exec 3>"$dst"; } 2>/dev/null || exit 1; cat "$SOURCE_DIR/$rel" >&3 || exit 2) || status=$?
+    if [[ $status -eq 1 && -f "$dst" ]]; then
+      log "Kept $rel, created while the installer was running."
+      kept+=("$rel")
+      continue
+    fi
+    if [[ $status -ne 0 ]]; then
+      # Status 2: this run created the file, so do not leave it to be kept as memory.
+      if [[ $status -eq 2 ]]; then rm -f -- "$dst"; fi
+      err "Could not write $rel"
+      exit 1
+    fi
   else
-    cp -a "$src" "$dst"
-    copied=$((copied + 1))
+    cp -a "$SOURCE_DIR/$rel" "$dst"
   fi
+  installed=$((installed + 1))
 done
 
-log "Installed $copied file(s)."
+log "Installed $installed file(s)."
+if [[ ${#kept[@]} -gt 0 ]]; then
+  log "Kept ${#kept[@]} project memory file(s). Compare .ai/CONVENTIONS.md and .ai/SECURITY_RULES.md with the kit to pick up new default rules."
+fi
 log "Next: review .gitignore.harness-suggested in this staging dir and append to your project's .gitignore if desired."
 log "Then run /harness-onboard (Claude Code) or paste .claude/commands/harness-onboard.md into OpenCode/Cursor."
 exit 0

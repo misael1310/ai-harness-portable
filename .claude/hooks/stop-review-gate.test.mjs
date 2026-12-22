@@ -9,8 +9,6 @@ import { fileURLToPath } from "node:url";
 import {
   ARCH_MIN_FILES,
   ARCH_MIN_LINES,
-  CHEAP_MAX_FILES,
-  CHEAP_MAX_LINES,
   ROUTES,
   _safeExecEnv,
   buildChangeRecords,
@@ -269,13 +267,21 @@ assert.equal(isCheapPath("packages/foo/docs/diagram.png"), false);
 
 assert.equal(isSkipAllowlisted(".ai/AGENT_HANDOFF.md"), true);
 assert.equal(isSkipAllowlisted(".ai/TASK_LOG.md"), true);
+for (const name of [".harness-state.json", "DECISIONS.md", "PROJECT_CONTEXT.md", "PROJECT_INDEX.md", "RETRIEVAL_INDEX.md", "TOOLS_AUDIT.md"]) {
+  const record = _rec(`.ai/${name}`, { added: 5 });
+  assert.equal(_route([_rec("src/view.ts", { added: 5 }), record]), ROUTES.NONE, `${name} next to code`);
+  assert.equal(_route([_rec("src/auth/session.ts", { added: 5 }), record]), ROUTES.SECURITY, `${name} never lowers a route`);
+}
+for (const name of ["CONVENTIONS.md", "SECURITY_RULES.md", "HARNESS.md"]) {
+  assert.equal(_route([_rec(`.ai/${name}`, { added: 5 })]), ROUTES.AGENT_HARNESS, `${name} stays reviewed`);
+}
 assert.equal(isSkipAllowlisted(".ai/archive/TASK_LOG-2026-01.md"), true);
 assert.equal(isSkipAllowlisted(".ai/plans/work.md"), true);
 assert.equal(isSkipAllowlisted(".ai/plans/_template.md"), false);
 assert.equal(isSkipAllowlisted("README.md"), false); // moved out of the allowlist
 
 // ---------------------------------------------------------------------------
-// classifyRoute — none / cheap / standard
+// classifyRoute — none
 // ---------------------------------------------------------------------------
 
 assert.equal(_route([_rec(".ai/AGENT_HANDOFF.md", { added: 5, deleted: 2 })]), ROUTES.NONE);
@@ -284,44 +290,25 @@ assert.equal(_route([_rec(".ai/archive/TASK_LOG-2026-01.md")]), ROUTES.NONE);
 assert.equal(_route([_rec(".ai/plans/work.md")]), ROUTES.NONE);
 assert.equal(_route([]), ROUTES.NONE);
 
-assert.equal(_route([_rec("README.md", { added: 10, deleted: 3 })]), ROUTES.CHEAP);
-assert.equal(
-  _route([_rec("docs/a.md", { added: 10 }), _rec("docs/b.md", { added: 10 }), _rec("docs/c.md", { added: 10 })]),
-  ROUTES.CHEAP,
-);
-assert.equal(_route([_rec("docs/a.md", { added: CHEAP_MAX_LINES })]), ROUTES.CHEAP);
-assert.equal(_route([_rec("docs/a.md", { added: CHEAP_MAX_LINES + 1 })]), ROUTES.STANDARD);
-assert.equal(
-  _route([
-    _rec("docs/a.md", { added: 1 }),
-    _rec("docs/b.md", { added: 1 }),
-    _rec("docs/c.md", { added: 1 }),
-    _rec("docs/d.md", { added: 1 }),
-  ]),
-  ROUTES.STANDARD,
-  "docs-only above CHEAP_MAX_FILES must be standard_review, not cheap_review or architecture",
-);
+// Ordinary docs, source, and test changes never start a reviewer.
+for (const records of [
+  [_rec("README.md", { added: 10, deleted: 3 })],
+  Array.from({ length: ARCH_MIN_FILES }, (_, i) => _rec(`docs/${i}.md`, { added: ARCH_MIN_LINES })),
+  [_rec("src/view.ts", { added: 3, deleted: 1 })],
+  [_rec("docs/a.md", { added: 1 }), _rec("src/view.ts", { added: 1 })],
+  [_rec("src/foo.test.ts", { added: 20, deleted: 5 })],
+  [_rec("src/view.ts", { added: 5 }), _rec("tests/view.test.ts", { added: 5 })],
+]) {
+  const result = classifyRoute(records);
+  assert.equal(result.route, ROUTES.NONE);
+  assert.deepEqual(result.reviewers, []);
+  assert.equal(hookOutputForRoute(result), "");
+}
 
-assert.equal(_route([_rec("src/view.ts", { added: 3, deleted: 1 })]), ROUTES.STANDARD);
-assert.equal(
-  _route([_rec("docs/a.md", { added: 1 }), _rec("src/view.ts", { added: 1 })]),
-  ROUTES.STANDARD,
-  "mixed cheap + plain source is standard, not cheap",
-);
-
-// ---------------------------------------------------------------------------
-// classifyRoute — targeted_tests
-// ---------------------------------------------------------------------------
-
-assert.equal(_route([_rec("src/foo.test.ts", { added: 20, deleted: 5 })]), ROUTES.TESTS);
-assert.equal(
-  _route([_rec("tests/a.ts", { added: 5 }), _rec("tests/b.ts", { added: 5 })]),
-  ROUTES.TESTS,
-);
 assert.equal(
   _route([_rec(".claude/hooks/stop-review-gate.test.mjs", { added: 5, deleted: 1 })]),
   ROUTES.AGENT_HARNESS,
-  "harness test files are harness first, never targeted_tests",
+  "harness test files are harness first, never ordinary tests",
 );
 assert.equal(
   _route([_rec("tests/auth/session.test.ts", { added: 5 })]),
@@ -356,9 +343,9 @@ assert.equal(
 // classifyRoute — architecture thresholds (boundary edges)
 // ---------------------------------------------------------------------------
 
-assert.equal(_route(_manyEligible(ARCH_MIN_FILES - 1)), ROUTES.STANDARD);
+assert.equal(_route(_manyEligible(ARCH_MIN_FILES - 1)), ROUTES.NONE);
 assert.equal(_route(_manyEligible(ARCH_MIN_FILES)), ROUTES.ARCHITECTURE);
-assert.equal(_route([_rec("src/big.ts", { added: ARCH_MIN_LINES - 1, deleted: 0 })]), ROUTES.STANDARD);
+assert.equal(_route([_rec("src/big.ts", { added: ARCH_MIN_LINES - 1, deleted: 0 })]), ROUTES.NONE);
 assert.equal(_route([_rec("src/big.ts", { added: ARCH_MIN_LINES, deleted: 0 })]), ROUTES.ARCHITECTURE);
 assert.equal(
   _route([_rec("new-module/index.ts", { untracked: true })], { trackedTopLevelDirs: new Set(["src"]) }),
@@ -401,8 +388,8 @@ assert.equal(
     [_rec("new-service/README.md", { added: 10 })],
     { trackedTopLevelDirs: new Set(["src"]) },
   ),
-  ROUTES.CHEAP,
-  "the same cheap file with KNOWN magnitude routes cheap — only unknown size fails closed",
+  ROUTES.NONE,
+  "the same cheap file with KNOWN magnitude needs no review — only unknown size fails closed",
 );
 assert.equal(
   _route([_rec("src/feature/new.ts", { untracked: true })], { trackedTopLevelDirs: new Set(["src"]) }),
@@ -487,12 +474,12 @@ assert.equal(
 // contributes categories; only the non-allowlisted side classifies.
 assert.equal(
   _route([_rec([".ai/plans/work.md", "docs/work.md"], { added: 3, deleted: 1 })]),
-  ROUTES.CHEAP,
-  "rename out of the allowlist classifies only the docs side — cheap, not harness",
+  ROUTES.NONE,
+  "rename out of the allowlist classifies only the docs side, not harness",
 );
 assert.equal(
   _route([_rec(["docs/work.md", ".ai/plans/work.md"], { added: 3, deleted: 1 })]),
-  ROUTES.CHEAP,
+  ROUTES.NONE,
   "rename into the allowlist classifies only the non-allowlisted side",
 );
 assert.equal(
@@ -521,21 +508,12 @@ assert.match(harnessOutput, /targeted_agent_harness/);
 const dataOutput = hookOutputForRoute(classifyRoute([_rec("db/migrations/0001.sql", { added: 5 })]));
 assert.match(dataOutput, /"decision":"block"/);
 
-const cheapOutput = hookOutputForRoute(classifyRoute([_rec("README.md", { added: 5 })]));
-assert.match(cheapOutput, /"hookEventName":"Stop"/);
-assert.doesNotMatch(cheapOutput, /README\.md/);
-assert.ok(cheapOutput.length < HOOK_OUTPUT_MAX_CHARS);
-
-const testsOutput = hookOutputForRoute(classifyRoute([_rec("src/foo.test.ts", { added: 5 })]));
-assert.match(testsOutput, /"hookEventName":"Stop"/, "targeted_tests is advisory, not blocking");
-
 const architectureOutput = hookOutputForRoute(classifyRoute(_manyEligible(ARCH_MIN_FILES)));
 assert.match(architectureOutput, /"hookEventName":"Stop"/, "targeted_architecture alone is advisory");
+assert.ok(architectureOutput.length < HOOK_OUTPUT_MAX_CHARS);
 
 assert.equal(hookOutputForRoute(classifyRoute([_rec(".ai/AGENT_HANDOFF.md")])), "");
 
-assert.equal(CHEAP_MAX_FILES, 3);
-assert.equal(CHEAP_MAX_LINES, 150);
 assert.equal(ARCH_MIN_FILES, 11);
 assert.equal(ARCH_MIN_LINES, 501);
 
@@ -759,7 +737,7 @@ assert.equal(ARCH_MIN_LINES, 501);
     assert.match(pinnedRenameOut, /targeted_security/);
     assert.match(pinnedRenameOut, /files=1(?:\D|$)/, "one rename pair must count as one file");
 
-    // Clean repo, then test untracked small text file measurement + per-session dedup.
+    // Clean repo, then test untracked small text file measurement.
     git("reset", "-q", "--hard");
     fs.mkdirSync(path.join(tmpRepo, "src", "utils"), { recursive: true });
     fs.writeFileSync(path.join(tmpRepo, "src", "utils", "hello.js"), "export const x = 1;\n");
@@ -771,17 +749,7 @@ assert.equal(ARCH_MIN_LINES, 501);
       }).trim();
 
     const untrackedOut = runHookPayload({ session_id: "sess-untracked", stop_hook_active: false });
-    assert.match(untrackedOut, /standard_review/, "1-line untracked JS file should route standard_review, not full_gate");
-    assert.doesNotMatch(untrackedOut, /"decision":"block"/);
-
-    // Repeating with the exact same unchanged dirty worktree in the same session must suppress duplicate firing.
-    const repeatOut = runHookPayload({ session_id: "sess-untracked", stop_hook_active: false });
-    assert.equal(repeatOut, "", "unchanged dirty tree in same session must not re-fire gate");
-
-    // Editing the untracked file changes its worktree fingerprint and re-arms the gate.
-    fs.appendFileSync(path.join(tmpRepo, "src", "utils", "hello.js"), "export const y = 2;\n");
-    const editedAgainOut = runHookPayload({ session_id: "sess-untracked", stop_hook_active: false });
-    assert.match(editedAgainOut, /standard_review/, "new edit in same session must fire gate again");
+    assert.equal(untrackedOut, "", "a small untracked JS file must not fire the gate");
 
     // Binary untracked file inside an existing tracked directory must still fail closed to full_gate.
     fs.writeFileSync(path.join(tmpRepo, "src", "blob.bin"), Buffer.from([0, 1, 2, 0, 3]));
@@ -868,8 +836,10 @@ assert.equal(ARCH_MIN_LINES, 501);
     fs.writeFileSync(subFile, "export const u = 2;\n");
     assert.match(hashWorktreeContent(superRepo, "vendor/lib"), /^submodule:[0-9a-f]{64}$/);
 
+    // A high-risk change elsewhere keeps the gate active for the checks below.
+    fs.writeFileSync(path.join(superRepo, "package.json"), "{}\n");
     const firstOut = runSuper("sess-sub");
-    assert.notEqual(firstOut, "", "dirty submodule fires the gate");
+    assert.match(firstOut, /targeted_security/);
     assert.equal(runSuper("sess-sub"), "", "unchanged dirty submodule is deduplicated");
     fs.writeFileSync(subFile, "export const u = 3;\n");
     assert.notEqual(runSuper("sess-sub"), "", "a new edit inside the submodule re-fires the gate");
@@ -969,7 +939,9 @@ assert.equal(ARCH_MIN_LINES, 501);
     fs.writeFileSync(nestedFile, "b\n");
     const hB = hashWorktreeContent(superRepo, "vendor/lib");
     assert.match(hB, /^submodule:[0-9a-f]{64}$/);
-    assert.notEqual(runSuper("sess-nested"), "", "dirty nested submodule fires gate");
+    // A high-risk change elsewhere keeps the gate active for the checks below.
+    fs.writeFileSync(path.join(superRepo, "package.json"), "{}\n");
+    assert.match(runSuper("sess-nested"), /targeted_security/);
     assert.equal(runSuper("sess-nested"), "", "unchanged nested submodule deduplicates");
 
     fs.writeFileSync(nestedFile, "c\n");
@@ -1066,7 +1038,7 @@ assert.equal(ARCH_MIN_LINES, 501);
   statusChanges[1].binary = false;
   const merged = buildChangeRecords(statusChanges, []);
   assert.equal(merged.length, 2, "distinct raw paths must remain separate records");
-  assert.equal(_route(merged), ROUTES.STANDARD);
+  assert.equal(_route(merged), ROUTES.NONE);
 
   const numstatRecords = parseNumstatZ("1\t0\tdocs/guide.md\0");
   const backslashOnly = parsePorcelainZ("?? docs\\guide.md\0");
@@ -1075,7 +1047,7 @@ assert.equal(ARCH_MIN_LINES, 501);
   backslashOnly[0].binary = false;
   const mixed = buildChangeRecords(backslashOnly, numstatRecords);
   assert.equal(mixed.length, 2, "raw untracked path must not collide with tracked slash path");
-  assert.equal(_route(mixed), ROUTES.STANDARD);
+  assert.equal(_route(mixed), ROUTES.NONE);
 }
 
 // ---------------------------------------------------------------------------
@@ -1126,10 +1098,10 @@ for (const p of ["src/lexer/tokenizer.ts", "src/styles/design-tokens.css", "docs
     execFileSync("git", ["-C", repo, "init", "-q"]);
     execFileSync("git", ["-C", repo, "config", "user.email", "test@example.com"]);
     execFileSync("git", ["-C", repo, "config", "user.name", "Test"]);
-    fs.writeFileSync(path.join(repo, "a.js"), "1\n");
+    fs.writeFileSync(path.join(repo, "package.json"), "{}\n");
     execFileSync("git", ["-C", repo, "add", "."]);
     execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
-    fs.writeFileSync(path.join(repo, "a.js"), "2\n");
+    fs.writeFileSync(path.join(repo, "package.json"), "[]\n");
     const out = execFileSync(process.execPath, [path.join(linkDir, path.basename(hookPath))], {
       encoding: "utf8",
       input: JSON.stringify({ session_id: "sess-link", stop_hook_active: false }),

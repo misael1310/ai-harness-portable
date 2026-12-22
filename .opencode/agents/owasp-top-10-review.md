@@ -1,5 +1,5 @@
 ---
-description: Run a strict OWASP Top 10 review after qualifying code edits, especially around URLs, query params, DOM rendering, shell commands, and postMessage flows.
+description: Strict OWASP Top 10 review, only when the user asks for it or the post-edit review gate selects it. Focuses on URLs, query params, DOM rendering, shell commands, and postMessage flows.
 permission:
   edit: deny
   bash: deny

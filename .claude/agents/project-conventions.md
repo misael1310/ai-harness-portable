@@ -1,6 +1,6 @@
 ---
 name: project-conventions
-description: Use this agent after implementation or pull-request work to enforce only the written repository conventions in .ai/CONVENTIONS.md against changed files.
+description: Use this agent only when the user asks for it or the post-edit review gate selects it. Enforces only the written repository conventions in .ai/CONVENTIONS.md against changed files.
 model: inherit
 color: purple
 tools: ["Read", "Grep", "Glob"]

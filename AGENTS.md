@@ -50,9 +50,12 @@ For file-existence checks, prefer direct exact-path reads over search/glob alone
 
 ## Post-Edit Review Gate
 
-Follow `.ai/HARNESS.md` "Post-Edit Review Gate" — single source of truth for the
-route taxonomy, the skip allowlist, the subagents to invoke, and the per-tool
-persona paths.
+Ordinary source, docs, and test changes need no review subagent: run the project's
+checks and finish. Follow `.ai/HARNESS.md` "Post-Edit Review Gate" only when the user
+asks for a review or the change is high-risk: auth, secrets, payment or billing,
+CORS or CSP, dependencies, CI/CD, containers, deployment, data or migrations,
+harness files, a new top-level directory with more than docs or tests, or a very
+large change.
 
 ## Optional CodeGraph MCP
 

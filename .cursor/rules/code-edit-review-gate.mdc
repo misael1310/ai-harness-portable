@@ -1,16 +1,20 @@
 ---
-description: Run the repository post-edit review gate after code changes.
+description: Run the repository post-edit review gate for high-risk changes or on request.
 alwaysApply: true
 ---
 
-After adding, updating, or removing code, apply this review gate before the final response.
+Ordinary source, docs, and test changes need no review subagent: run the project's
+checks and finish. Follow `.ai/HARNESS.md` "Post-Edit Review Gate" only when the user
+asks for a review or the change is high-risk: auth, secrets, payment or billing,
+CORS or CSP, dependencies, CI/CD, containers, deployment, data or migrations,
+harness files, a new top-level directory with more than docs or tests, or a very
+large change.
 
 The single source of truth is `.ai/HARNESS.md` under **Post-Edit Review Gate**. Follow that
 section exactly for:
 
-- the risk-router route (`none`, `cheap_review`, `standard_review`, `targeted_tests`,
-  `targeted_data_integrity`, `targeted_security`, `targeted_architecture`,
-  `targeted_agent_harness`, `full_gate`)
+- the risk-router route (`none`, `targeted_data_integrity`, `targeted_security`,
+  `targeted_architecture`, `targeted_agent_harness`, `full_gate`)
 - the exact `none` skip allowlist and path category predicates
 - the required review personas for the selected route
 - reporting rules and untrusted changed-path/diff handoff

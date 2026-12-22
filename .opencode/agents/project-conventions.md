@@ -1,5 +1,5 @@
 ---
-description: Enforce only the rules written in .ai/CONVENTIONS.md after qualifying code edits.
+description: Enforce only the rules written in .ai/CONVENTIONS.md, only when the user asks for it or the post-edit review gate selects it.
 permission:
   edit: deny
   bash: deny
